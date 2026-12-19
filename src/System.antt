@@ -1,0 +1,182 @@
+-- Systems of equations as data, so that a front end only has to print a list. Every unknown has
+-- values in one domain. `correct` and `terminates` are about the equations as they are written,
+-- not about the trees that they become.
+
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Nat use suc, zero, ℕ, ℕ_discrete, ◌≤◌
+from std.Option use Option, some
+from std.Path use refl, subst, ◌∙◌, ◌≡◌
+from td.Count use Mem
+from td.Domains use Bounded
+from td.Side use Covers, Domain, Tree, Vars, Within, answer, dep, partial_solution, query, side, solve, total_correctness, val
+
+mod _ {D : Type 0} (L : Bounded D) where
+  pub data Expr : Type 0 where
+    lit : D → Expr
+    var : ℕ → Expr
+    app : (D → D → D) → Expr → Expr → Expr
+
+  -- `x ⊒ rhs`, and `y ⊒ e` for each `(y, e)` in `sides`.
+  pub record Equation : Type 0 where
+    pub rhs : Expr
+    pub sides : List (ℕ × Expr)
+
+  -- What an expression means, and which unknowns it reads.
+  abbrev pub den : Expr → (ℕ → D) → D
+  den (lit d) σ = d
+  den (var x) σ = σ x
+  den (app f a b) σ = f (den a σ) (den b σ)
+
+  abbrev pub Reads : Expr → ℕ → Type 0
+  Reads (lit d) v = ⊥
+  Reads (var x) v = x ≡ v
+  Reads (app f a b) v = Reads a v ⊎ Reads b v
+
+  -- Unknowns are positions in the list. One past its end has no constraints.
+  abbrev pub equation : List Equation → ℕ → Equation
+  equation [] n = record { rhs = lit (L.dom.bot); sides = [] }
+  equation (q ∷ qs) zero = q
+  equation (q ∷ qs) (suc n) = equation qs n
+
+  abbrev Rhs : Type 0
+  Rhs = Tree ℕ (λ _. D) D
+
+  abbrev pub build : Expr → (D → Rhs) → Rhs
+  build (lit d) k = k d
+  build (var x) k = query x k
+  build (app f a b) k = build a (λ x. build b (λ y. k (f x y)))
+
+  abbrev pub publish : List (ℕ × Expr) → Rhs → Rhs
+  publish [] t = t
+  publish (s ∷ ss) t = build (s.1) (λ d. side (s.0) d (publish ss t))
+
+  abbrev pub tree : Equation → Rhs
+  tree q = publish (q.sides) (build (q.rhs) answer)
+
+  abbrev pub doms : ℕ → Domain D
+  doms _ = L.dom
+
+  abbrev pub run : List Equation → ℕ → ℕ → Option ((ℕ → Bool) × (ℕ → D))
+  run qs n x = solve ℕ_discrete doms (λ u. tree (equation qs u)) n x
+
+  abbrev V : Rhs → (ℕ → D) → D
+  V t σ = val ℕ_discrete doms t σ
+
+  abbrev C : Rhs → (ℕ → D) → Type 0
+  C t σ = Covers ℕ_discrete doms t σ σ
+
+  abbrev Dep : Rhs → (ℕ → D) → ℕ → Type 0
+  Dep t σ v = dep ℕ_discrete doms t σ v
+
+  build_val : (e : Expr) (k : D → Rhs) (σ : ℕ → D) → V (build e k) σ ≡ V (k (den e σ)) σ
+  build_val (lit d) k σ = refl
+  build_val (var x) k σ = refl
+  build_val (app f a b) k σ =
+    build_val a (λ x. build b (λ y. k (f x y))) σ ∙ build_val b (λ y. k (f (den a σ) y)) σ
+
+  build_covers : (e : Expr) (k : D → Rhs) (σ : ℕ → D) → C (build e k) σ → C (k (den e σ)) σ
+  build_covers (lit d) k σ c = c
+  build_covers (var x) k σ c = c
+  build_covers (app f a b) k σ c =
+    build_covers b (λ y. k (f (den a σ) y)) σ (build_covers a (λ x. build b (λ y. k (f x y))) σ c)
+
+  build_after : (e : Expr) (k : D → Rhs) (σ : ℕ → D) (v : ℕ) → Dep (k (den e σ)) σ v → Dep (build e k) σ v
+  build_after (lit d) k σ v p = p
+  build_after (var x) k σ v p = inr p
+  build_after (app f a b) k σ v p =
+    build_after a (λ x. build b (λ y. k (f x y))) σ v (build_after b (λ y. k (f (den a σ) y)) σ v p)
+
+  build_reads : (e : Expr) (k : D → Rhs) (σ : ℕ → D) (v : ℕ) → Reads e v → Dep (build e k) σ v
+  build_reads (lit d) k σ v p = absurd p
+  build_reads (var x) k σ v p = inl p
+  build_reads (app f a b) k σ v (inl p) = build_reads a (λ x. build b (λ y. k (f x y))) σ v p
+  build_reads (app f a b) k σ v (inr p) =
+    build_after a (λ x. build b (λ y. k (f x y))) σ v (build_reads b (λ y. k (f (den a σ) y)) σ v p)
+
+  abbrev pub Below : D → D → Type 0
+  Below a b = L.dom.leq a b ≡ true
+
+  -- Every contribution has arrived, and was computed from solved unknowns.
+  abbrev pub Arrived : List (ℕ × Expr) → (ℕ → D) → Vars ℕ_discrete doms → Type 0
+  Arrived [] σ s = Unit {0}
+  Arrived (c ∷ cs) σ s = Below (den (c.1) σ) (σ (c.0))
+    × ((v : ℕ) → Reads (c.1) v → s v ≡ true) × Arrived cs σ s
+
+  abbrev pub Holds : Equation → ℕ → (ℕ → D) → Vars ℕ_discrete doms → Type 0
+  Holds q u σ s = Below (den (q.rhs) σ) (σ u)
+    × ((v : ℕ) → Reads (q.rhs) v → s v ≡ true) × Arrived (q.sides) σ s
+
+  publish_val : (cs : List (ℕ × Expr)) (t : Rhs) (σ : ℕ → D) → V (publish cs t) σ ≡ V t σ
+  publish_val [] t σ = refl
+  publish_val (c ∷ cs) t σ = build_val (c.1) (λ d. side (c.0) d (publish cs t)) σ ∙ publish_val cs t σ
+
+  publish_after : (cs : List (ℕ × Expr)) (t : Rhs) (σ : ℕ → D) (v : ℕ) → Dep t σ v → Dep (publish cs t) σ v
+  publish_after [] t σ v p = p
+  publish_after (c ∷ cs) t σ v p =
+    build_after (c.1) (λ d. side (c.0) d (publish cs t)) σ v (publish_after cs t σ v p)
+
+  arrived : (cs : List (ℕ × Expr)) (t : Rhs) (σ : ℕ → D) (s : Vars ℕ_discrete doms)
+    → ((v : ℕ) → Dep (publish cs t) σ v → s v ≡ true) → C (publish cs t) σ → Arrived cs σ s
+  arrived [] t σ s r c = tt
+  arrived (e ∷ cs) t σ s r c =
+    let k : D → Rhs = λ d. side (e.0) d (publish cs t) in
+    let z = build_covers (e.1) k σ c in
+    ( z.0, λ v p. r v (build_reads (e.1) k σ v p)
+    , arrived cs t σ s (λ v p. r v (build_after (e.1) k σ v p)) (z.1) )
+
+  -- If the solver returns, `x` is solved, and the equation of every solved unknown holds.
+  pub correct : (qs : List Equation) (n x : ℕ) (s : Vars ℕ_discrete doms) (σ : ℕ → D)
+    → run qs n x ≡ some (s, σ)
+    → (s x ≡ true) × ((u : ℕ) → s u ≡ true → Holds (equation qs u) u σ s)
+  correct qs n x s σ e =
+    let p = partial_solution ℕ_discrete doms (λ u. tree (equation qs u)) n x s σ e in
+    ( p.0
+    , λ u h.
+        let q = equation qs u in
+        let t : Rhs = build (q.rhs) answer in
+        let z = p.1 u h in
+        ( subst (λ d. Below d (σ u))
+            (publish_val (q.sides) t σ ∙ build_val (q.rhs) answer σ) (z.1)
+        , λ v r. z.0 v (publish_after (q.sides) t σ v (build_reads (q.rhs) answer σ v r))
+        , arrived (q.sides) t σ s (z.0) (z.2) ) )
+
+  -- Termination, for a system that mentions only the unknowns in `R`.
+  abbrev pub Inside : List ℕ → Expr → Type 0
+  Inside R (lit d) = Unit {0}
+  Inside R (var x) = Mem x R
+  Inside R (app f a b) = Inside R a × Inside R b
+
+  abbrev pub InsideAll : List ℕ → List (ℕ × Expr) → Type 0
+  InsideAll R [] = Unit {0}
+  InsideAll R (c ∷ cs) = Mem (c.0) R × Inside R (c.1) × InsideAll R cs
+
+  abbrev W : List ℕ → Rhs → Type 0
+  W R t = Within ℕ_discrete doms (λ u. answer (L.dom.bot)) R t
+
+  build_within : (R : List ℕ) (e : Expr) (k : D → Rhs) → Inside R e → ((d : D) → W R (k d)) → W R (build e k)
+  build_within R (lit d) k i w = w d
+  build_within R (var x) k i w = (i, w)
+  build_within R (app f a b) k i w =
+    build_within R a (λ x. build b (λ y. k (f x y))) (i.0)
+      (λ x. build_within R b (λ y. k (f x y)) (i.1) (λ y. w (f x y)))
+
+  publish_within : (R : List ℕ) (cs : List (ℕ × Expr)) (t : Rhs) → InsideAll R cs → W R t → W R (publish cs t)
+  publish_within R [] t i w = w
+  publish_within R (c ∷ cs) t i w =
+    build_within R (c.1) (λ d. side (c.0) d (publish cs t)) (i.1)
+      (λ d. (i.0, publish_within R cs t (i.2) w))
+
+  pub terminates : (qs : List Equation) (R : List ℕ)
+    → ((u : ℕ) → Mem u R → Inside R ((equation qs u).rhs) × InsideAll R ((equation qs u).sides))
+    → (x : ℕ) → Mem x R
+    → (n : ℕ) × (s : Vars ℕ_discrete doms) × (σ : ℕ → D)
+      × ((m : ℕ) → n ≤ m → run qs m x ≡ some (s, σ))
+  terminates qs R inside x mx =
+    let z = total_correctness ℕ_discrete doms (λ u. tree (equation qs u)) R
+      (λ _. L.height) (λ _. L.lowers)
+      (λ u m. publish_within R ((equation qs u).sides) (build ((equation qs u).rhs) answer)
+        ((inside u m).1) (build_within R ((equation qs u).rhs) answer ((inside u m).0) (λ d. tt)))
+      x mx in
+    (z.0, z.1, z.2, z.3)
