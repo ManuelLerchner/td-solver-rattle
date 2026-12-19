@@ -1,0 +1,330 @@
+-- Port of TD_plain.thy (td-verification): the plain top-down solver and its partial correctness.
+
+from std.Bool use Bool, false, true, false≢true
+from std.Logic use inl, inr, ite, if_pos, if_neg, ◌⊎◌
+from std.HLevel use Discrete
+from std.Option use Option, none, some, some_inj, none-ne-some
+from std.Nat use suc, zero, ℕ
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A right-hand side: it can only answer, or query an unknown and continue with the value.
+pub data Tree (X D : Type 0) : Type 0 where
+  answer : D → Tree X D
+  query : X → (D → Tree X D) → Tree X D
+
+abbrev pub val : {X D : Type 0} → Tree X D → (X → D) → D
+val (answer d) σ = d
+val (query y g) σ = val (g (σ y)) σ
+
+-- `dep t σ u`: evaluating `t` under `σ` queries `u`.
+abbrev pub dep : {X D : Type 0} → Tree X D → (X → D) → X → Type 0
+dep (answer d) σ u = ⊥
+dep (query y g) σ u = (y ≡ u) ⊎ dep (g (σ y)) σ u
+
+val_agree : {X D : Type 0} {σ τ : X → D} (t : Tree X D)
+  → ((u : X) → dep t σ u → σ u ≡ τ u) → val t σ ≡ val t τ
+val_agree (answer d) h = refl
+val_agree {τ} (query y g) h =
+  val_agree (g _) (λ u p. h u (inr p)) ∙ ap (λ a. val (g a) τ) (h y (inl refl))
+
+dep_agree : {X D : Type 0} {σ τ : X → D} (t : Tree X D)
+  → ((u : X) → dep t σ u → σ u ≡ τ u) → (u : X) → dep t τ u → dep t σ u
+dep_agree (answer d) h u p = p
+dep_agree (query y g) h u (inl e) = inl e
+dep_agree {τ} (query y g) h u (inr p) =
+  inr (dep_agree (g _) (λ v q. h v (inr q)) u
+    (subst (λ a. dep (g a) τ u) (sym (h y (inl refl))) p))
+
+abbrev pub bind : {A B : Type 0} → Option A → (A → Option B) → Option B
+bind none k = none
+bind (some a) k = k a
+
+pub bind_some : {A B : Type 0} (m : Option A) (k : A → Option B) (r : B)
+  → bind m k ≡ some r → (a : A) × (m ≡ some a) × (k a ≡ some r)
+bind_some none k r e = absurd (none-ne-some r e)
+bind_some (some a) k r e = (a, refl, e)
+
+mod _ {X D : Type 0} (eqx : Discrete X) (eqd : Discrete D) (bot : D) (T : X → Tree X D) where
+  abbrev pub Env : Type 0
+  Env = X → D
+
+  abbrev pub Vars : Type 0
+  Vars = X → Bool
+
+  unfoldable pub upd : {A : Type 0} → (X → A) → X → A → X → A
+  upd f x a y = ite (eqx x y) a (f y)
+
+  upd_same : {A : Type 0} (f : X → A) (x : X) (a : A) → upd f x a x ≡ a
+  unfolding upd
+  upd_same f x a = if_pos (eqx x x) refl a (f x)
+
+  upd_other : {A : Type 0} (f : X → A) (x : X) (a : A) (y : X) → ¬ (x ≡ y) → upd f x a y ≡ f y
+  unfolding upd
+  upd_other f x a y ne = if_neg (eqx x y) ne a (f y)
+
+  -- `eval`, over the function that answers queries.
+  unfoldable pub eval : (X → Env → Option (D × Env)) → Tree X D → Env → Option (D × Env)
+  eval q (answer d) σ = some (d, σ)
+  eval q (query y g) σ = bind (q y σ) (λ r. eval q (g (r.0)) (r.1))
+
+  abbrev pub ask : Bool → Option (D × Env) → Option (D × Env) → Option (D × Env)
+  ask true here there = here
+  ask false here there = there
+
+  -- `c` is the set of called unknowns. Each call restores it, so it is an argument, not state.
+  unfoldable pub lookup : (Vars → X → Env → Option (D × Env)) → Vars → X → Env → Option (D × Env)
+  lookup it c y σ = ask (c y) (some (σ y, σ)) (it (upd c y true) y σ)
+
+  -- The fuel stands for Isabelle's `solve_dom`: `none` means that it ran out.
+  unfoldable pub iterate : ℕ → Vars → X → Env → Option (D × Env)
+  iterate zero c x σ = none
+  iterate (suc n) c x σ =
+    bind (eval (lookup (iterate n) c) (T x) σ)
+      (λ r. ite (eqd (r.1 x) (r.0)) (some r) (iterate n c x (upd (r.1) x (r.0))))
+
+  unfoldable pub solve : ℕ → X → Option Env
+  solve n x = bind (iterate n (upd (λ _. false) x true) x (λ _. bot)) (λ r. some (r.1))
+
+  -- `u` is solved, or it is being evaluated further up the call stack.
+  abbrev Cov : Vars → Vars → X → Type 0
+  Cov s c u = (s u ≡ true) ⊎ (c u ≡ true)
+
+  abbrev Agree : Vars → Vars → Env → Env → Type 0
+  Agree s c σ τ = (u : X) → Cov s c u → σ u ≡ τ u
+
+  abbrev Sub : Vars → Vars → Type 0
+  Sub s s' = (u : X) → s u ≡ true → s' u ≡ true
+
+  -- Every solved unknown satisfies its equation and depends on covered unknowns only.
+  abbrev Inv : Vars → Vars → Env → Type 0
+  Inv s c σ = (u : X) → s u ≡ true
+    → (val (T u) σ ≡ σ u) × ((v : X) → dep (T u) σ v → Cov s c v)
+
+  abbrev Good : Vars → Vars → Env → X → D × Env → Type 0
+  Good s c σ y r = (s' : Vars) × Sub s s' × Inv s' c (r.1) × Cov s' c y
+    × Agree s c σ (r.1) × (r.1 y ≡ r.0)
+
+  abbrev GoodT : Vars → Vars → Env → Tree X D → D × Env → Type 0
+  GoodT s c σ t r = (s' : Vars) × Sub s s' × Inv s' c (r.1) × Agree s c σ (r.1)
+    × (val t (r.1) ≡ r.0) × ((v : X) → dep t (r.1) v → Cov s' c v)
+
+  cov_sub : {s s' c : Vars} → Sub s s' → (u : X) → Cov s c u → Cov s' c u
+  cov_sub h u (inl p) = inl (h u p)
+  cov_sub h u (inr p) = inr p
+
+  inv_agree : {s c : Vars} {σ τ : Env} → Inv s c σ → Agree s c σ τ → Inv s c τ
+  inv_agree {σ} {τ} inv ag u p =
+    ( sym (val_agree (T u) same) ∙ (inv u p).0 ∙ ag u (inl p)
+    , λ v q. (inv u p).1 v (dep_agree (T u) same v q) )
+    where
+      same : (v : X) → dep (T u) σ v → σ v ≡ τ v
+      same v q = ag v ((inv u p).1 v q)
+
+  good_query : {s c : Vars} {σ : Env} {y : X} (g : D → Tree X D) (a r : D × Env)
+    → (h : Good s c σ y a) → GoodT (h.0) c (a.1) (g (a.0)) r → GoodT s c σ (query y g) r
+  good_query {s} {c} {y} g a r (s1, sub1, inv1, cov1, ag1, v1) (s2, sub2, inv2, ag2, v2, dep2) =
+    ( s2
+    , λ u p. sub2 u (sub1 u p)
+    , inv2
+    , λ u p. ag1 u p ∙ ag2 u (cov_sub {s = s} {c = c} sub1 u p)
+    , ap (λ b. val (g b) (r.1)) yd ∙ v2
+    , deps )
+    where
+      yd : r.1 y ≡ a.0
+      yd = sym (ag2 y cov1) ∙ v1
+      deps : (v : X) → dep (query y g) (r.1) v → Cov s2 c v
+      deps v (inl p) = subst (Cov s2 c) p (cov_sub {c = c} sub2 y cov1)
+      deps v (inr p) = dep2 v (subst (λ b. dep (g b) (r.1) v) yd p)
+
+  eval_good : {c : Vars} (q : X → Env → Option (D × Env))
+    → ((s : Vars) (σ : Env) (y : X) (r : D × Env) → Inv s c σ → q y σ ≡ some r → Good s c σ y r)
+    → (t : Tree X D) (s : Vars) (σ : Env) (r : D × Env)
+    → Inv s c σ → eval q t σ ≡ some r → GoodT s c σ t r
+  unfolding eval
+  eval_good {c} q hq (answer d) s σ r inv e =
+    subst (GoodT s c σ (answer d)) (some_inj.0 e)
+      (s, λ u p. p, inv, λ u p. refl, refl, λ v p. absurd p)
+  eval_good {c} q hq (query y g) s σ r inv e =
+    let b = bind_some (q y σ) (λ a. eval q (g (a.0)) (a.1)) r e in
+    let h : Good s c σ y (b.0) = hq s σ y (b.0) inv (b.1) in
+    good_query g (b.0) r h (eval_good q hq (g (b.0.0)) (h.0) (b.0.1) r (h.2) (b.2))
+
+  IterGood : (Vars → X → Env → Option (D × Env)) → Type 0
+  IterGood it = (c : Vars) (x : X) (s : Vars) (σ : Env) (r : D × Env)
+    → c x ≡ false → Inv s c σ → it (upd c x true) x σ ≡ some r → Good s c σ x r
+
+  lookup_good : (it : Vars → X → Env → Option (D × Env)) → IterGood it
+    → (c s : Vars) (σ : Env) (y : X) (r : D × Env)
+    → Inv s c σ → lookup it c y σ ≡ some r → Good s c σ y r
+  unfolding lookup IterGood
+  lookup_good it h c s σ y r inv = go (c y) refl
+    where
+      go : (b : Bool) → c y ≡ b
+        → ask b (some (σ y, σ)) (it (upd c y true) y σ) ≡ some r → Good s c σ y r
+      go true p e = subst (Good s c σ y) (some_inj.0 e)
+        (s, λ u q. q, inv, inr p, λ u q. refl, refl)
+      go false p e = h c y s σ r p inv e
+
+  cov_widen : {s c : Vars} {x : X} (u : X) → Cov s c u → Cov s (upd c x true) u
+  cov_widen u (inl p) = inl p
+  cov_widen {c} {x} u (inr p) = inr (go (eqx x u))
+    where
+      go : Dec (x ≡ u) → upd c x true u ≡ true
+      go (yes q) = subst (λ v. upd c x true v ≡ true) q (upd_same c x true)
+      go (no q) = upd_other c x true u q ∙ p
+
+  inv_widen : {s c : Vars} {x : X} {σ : Env} → Inv s c σ → Inv s (upd c x true) σ
+  inv_widen {s} {c} inv u p = ((inv u p).0, λ v q. cov_widen {s = s} {c = c} v ((inv u p).1 v q))
+
+  -- Returning from `x` moves it from the called unknowns to the solved ones.
+  cov_return : {s c : Vars} {x : X} (u : X) → Cov s (upd c x true) u → Cov (upd s x true) c u
+  cov_return {s} {c} {x} u = go (eqx x u)
+    where
+      go : Dec (x ≡ u) → Cov s (upd c x true) u → Cov (upd s x true) c u
+      go (yes q) h = inl (subst (λ v. upd s x true v ≡ true) q (upd_same s x true))
+      go (no q) (inl p) = inl (upd_other s x true u q ∙ p)
+      go (no q) (inr p) = inr (sym (upd_other c x true u q) ∙ p)
+
+  good_fixpoint : {s c : Vars} {σ : Env} {x : X} (a : D × Env)
+    → GoodT s (upd c x true) σ (T x) a → a.1 x ≡ a.0 → Good s c σ x a
+  good_fixpoint {s} {c} {x} a (s1, sub1, inv1, ag1, v1, dep1) fix =
+    ( upd s1 x true
+    , λ u p. keep u (sub1 u p) (eqx x u)
+    , λ u p. solved u p (eqx x u)
+    , inl (upd_same s1 x true)
+    , λ u p. ag1 u (cov_widen {s = s} {c = c} u p)
+    , fix )
+    where
+      keep : (u : X) → s1 u ≡ true → Dec (x ≡ u) → upd s1 x true u ≡ true
+      keep u p (yes q) = subst (λ v. upd s1 x true v ≡ true) q (upd_same s1 x true)
+      keep u p (no q) = upd_other s1 x true u q ∙ p
+      Solved : X → Type 0
+      Solved u = (val (T u) (a.1) ≡ a.1 u) × ((v : X) → dep (T u) (a.1) v → Cov (upd s1 x true) c v)
+      solved : (u : X) → upd s1 x true u ≡ true → Dec (x ≡ u) → Solved u
+      solved u p (yes q) = subst Solved q (v1 ∙ sym fix, λ v d. cov_return {s = s1} {c = c} v (dep1 v d))
+      solved u p (no q) =
+        let i = inv1 u (sym (upd_other s1 x true u q) ∙ p) in
+        (i.0, λ v d. cov_return {s = s1} {c = c} v (i.1 v d))
+
+  -- A solved `x` is stable, so an update shows that `x` was not solved and no solved unknown reads it.
+  agree_update : {s c : Vars} {σ : Env} {x : X} (a : D × Env) → c x ≡ false → Inv s c σ
+    → GoodT s (upd c x true) σ (T x) a → ¬ (a.1 x ≡ a.0) → Agree s c σ (upd (a.1) x (a.0))
+  agree_update {s} {c} {σ} {x} a cx inv (s1, sub1, inv1, ag1, v1, dep1) ne u p =
+    ag1 u (cov_widen {s = s} {c = c} u p) ∙ sym (upd_other (a.1) x (a.0) u (apart p))
+    where
+      stable : s x ≡ true → a.1 x ≡ a.0
+      stable q =
+        sym (ag1 x (inl q)) ∙ sym ((inv x q).0)
+          ∙ val_agree (T x) (λ v d. ag1 v (cov_widen {s = s} {c = c} v ((inv x q).1 v d))) ∙ v1
+      apart : Cov s c u → ¬ (x ≡ u)
+      apart (inl q) e = ne (stable (ap s e ∙ q))
+      apart (inr q) e = false≢true (sym cx ∙ ap c e ∙ q)
+
+  iterate_step : (n : ℕ) (c : Vars) (x : X) (s : Vars) (σ : Env) (r a : D × Env)
+    → IterGood (iterate n) → c x ≡ false → Inv s c σ → GoodT s (upd c x true) σ (T x) a
+    → (d : Dec (a.1 x ≡ a.0))
+    → ite d (some a) (iterate n (upd c x true) x (upd (a.1) x (a.0))) ≡ some r → Good s c σ x r
+  unfolding IterGood
+  iterate_step n c x s σ r a ih cx inv g (yes q) e =
+    subst (Good s c σ x) (some_inj.0 e) (good_fixpoint a g q)
+  iterate_step n c x s σ r a ih cx inv g (no q) e =
+    let ag : Agree s c σ (upd (a.1) x (a.0)) = agree_update a cx inv g q in
+    let k : Good s c (upd (a.1) x (a.0)) x r =
+      ih c x s (upd (a.1) x (a.0)) r cx (inv_agree {s = s} {c = c} inv ag) e in
+    (k.0, k.1, k.2, k.3, λ u p. ag u p ∙ k.4 u p, k.5)
+
+  iterate_good : (n : ℕ) → IterGood (iterate n)
+  unfolding iterate IterGood
+  iterate_good zero c x s σ r cx inv e = absurd (none-ne-some r e)
+  iterate_good (suc n) c x s σ r cx inv e =
+    let b = bind_some (eval (lookup (iterate n) (upd c x true)) (T x) σ)
+      (λ a. ite (eqd (a.1 x) (a.0)) (some a) (iterate n (upd c x true) x (upd (a.1) x (a.0)))) r e in
+    let h : GoodT s (upd c x true) σ (T x) (b.0) =
+      eval_good (lookup (iterate n) (upd c x true))
+        (lookup_good (iterate n) (iterate_good n) (upd c x true))
+        (T x) s σ (b.0) (inv_widen {s = s} {c = c} inv) (b.1) in
+    iterate_step n c x s σ r (b.0) (iterate_good n) cx inv h (eqd (b.0.1 x) (b.0.0)) (b.2)
+
+  -- The unknowns that `x` transitively depends on under `σ`.
+  pub data Reach (σ : Env) (x : X) : X → Type 0 where
+    base : Reach σ x x
+    step : {y z : X} → Reach σ x y → dep (T y) σ z → Reach σ x z
+
+  -- `part_solution` of Basics.thy, with a set of unknowns as a predicate.
+  abbrev pub PartSolution : X → Env → (X → Type 0) → Type 0
+  PartSolution x σ vars = vars x × ((u : X) → vars u
+    → (val (T u) σ ≡ σ u) × ((v : X) → dep (T u) σ v → vars v))
+
+  reach_covered : {σ : Env} {x : X} {s : Vars} → Inv s (λ _. false) σ → s x ≡ true
+    → (u : X) → Reach σ x u → s u ≡ true
+  reach_covered inv sx _ base = sx
+  reach_covered {s} inv sx _ (step {y} {z} r d) = go ((inv y (reach_covered inv sx y r)).1 z d)
+    where
+      go : Cov s (λ _. false) z → s z ≡ true
+      go (inl p) = p
+      go (inr p) = absurd (false≢true p)
+
+  pub partial_correctness : (n : ℕ) (x : X) (σ : Env)
+    → solve n x ≡ some σ → PartSolution x σ (Reach σ x)
+  unfolding solve IterGood
+  partial_correctness n x σ e = (base, λ u p. (solved u p, λ v d. step p d))
+    where
+      b : (r : D × Env) × (iterate n (upd (λ _. false) x true) x (λ _. bot) ≡ some r)
+        × (some (r.1) ≡ some σ)
+      b = bind_some (iterate n (upd (λ _. false) x true) x (λ _. bot)) (λ r. some (r.1)) σ e
+      g : Good (λ _. false) (λ _. false) (λ _. bot) x (b.0)
+      g = iterate_good n (λ _. false) x (λ _. false) (λ _. bot) (b.0) refl
+        (λ u p. absurd (false≢true p)) (b.1)
+      inv : Inv (g.0) (λ _. false) σ
+      inv = subst (Inv (g.0) (λ _. false)) (some_inj.0 (b.2)) (g.2)
+      root : Cov (g.0) (λ _. false) x → g.0 x ≡ true
+      root (inl p) = p
+      root (inr p) = absurd (false≢true p)
+      solved : (u : X) → Reach σ x u → val (T u) σ ≡ σ u
+      solved u p = (inv u (reach_covered inv (root (g.3)) u p)).0
+
+  eval_mono : (q q' : X → Env → Option (D × Env))
+    → ((y : X) (σ : Env) (r : D × Env) → q y σ ≡ some r → q' y σ ≡ some r)
+    → (t : Tree X D) (σ : Env) (r : D × Env) → eval q t σ ≡ some r → eval q' t σ ≡ some r
+  unfolding eval
+  eval_mono q q' h (answer d) σ r e = e
+  eval_mono q q' h (query y g) σ r e =
+    let b = bind_some (q y σ) (λ a. eval q (g (a.0)) (a.1)) r e in
+    ap (λ m. bind m (λ a. eval q' (g (a.0)) (a.1))) (h y σ (b.0) (b.1))
+      ∙ eval_mono q q' h (g (b.0.0)) (b.0.1) r (b.2)
+
+  iterate_mono : (n : ℕ) (c : Vars) (x : X) (σ : Env) (r : D × Env)
+    → iterate n c x σ ≡ some r → iterate (suc n) c x σ ≡ some r
+  unfolding iterate lookup
+  iterate_mono zero c x σ r e = absurd (none-ne-some r e)
+  iterate_mono (suc n) c x σ r e =
+    let b = bind_some (eval (lookup (iterate n) c) (T x) σ)
+      (λ a. ite (eqd (a.1 x) (a.0)) (some a) (iterate n c x (upd (a.1) x (a.0)))) r e in
+    ap (λ m. bind m (λ a. ite (eqd (a.1 x) (a.0)) (some a)
+        (iterate (suc n) c x (upd (a.1) x (a.0)))))
+      (eval_mono (lookup (iterate n) c) (lookup (iterate (suc n)) c) (λ y. ask_mono (iterate_mono n) y (c y))
+        (T x) σ (b.0) (b.1))
+      ∙ again (b.0) (eqd (b.0.1 x) (b.0.0)) (iterate_mono n c x (upd (b.0.1) x (b.0.0)) r) (b.2)
+    where
+      ask_mono : ((c : Vars) (x : X) (σ : Env) (r : D × Env)
+          → iterate n c x σ ≡ some r → iterate (suc n) c x σ ≡ some r)
+        → (y : X) (b : Bool) (σ : Env) (r : D × Env)
+        → ask b (some (σ y, σ)) (iterate n (upd c y true) y σ) ≡ some r
+        → ask b (some (σ y, σ)) (iterate (suc n) (upd c y true) y σ) ≡ some r
+      ask_mono h y true σ r e = e
+      ask_mono h y false σ r e = h (upd c y true) y σ r e
+      again : (a : D × Env) (d : Dec (a.1 x ≡ a.0))
+        → (iterate n c x (upd (a.1) x (a.0)) ≡ some r
+          → iterate (suc n) c x (upd (a.1) x (a.0)) ≡ some r)
+        → ite d (some a) (iterate n c x (upd (a.1) x (a.0))) ≡ some r
+        → ite d (some a) (iterate (suc n) c x (upd (a.1) x (a.0))) ≡ some r
+      again a (yes q) h e = e
+      again a (no q) h e = h e
+
+  -- More fuel never changes an answer.
+  pub solve_mono : (n : ℕ) (x : X) (σ : Env) → solve n x ≡ some σ → solve (suc n) x ≡ some σ
+  unfolding solve
+  solve_mono n x σ e =
+    let b = bind_some (iterate n (upd (λ _. false) x true) x (λ _. bot)) (λ r. some (r.1)) σ e in
+    ap (λ m. bind m (λ r. some (r.1)))
+      (iterate_mono n (upd (λ _. false) x true) x (λ _. bot) (b.0) (b.1)) ∙ b.2

@@ -1,0 +1,49 @@
+-- Example.thy (td-verification): which of the program variables a, b must be initialized.
+
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.HLevel use Discrete
+from std.Nat use ℕ
+from std.Option use Option, map, none, some
+from std.Path use refl, ◌≡◌
+from td.Solver use PartSolution, Reach, Tree, answer, eval, iterate, lookup, partial_correctness, query, solve, upd
+
+-- `(a?, b?)`: the least informative set is empty, iteration starts from the full one.
+abbrev pub D : Type 0
+D = Bool × Bool
+
+pub data Var : Type 0 where
+  x : Var
+  y : Var
+  z : Var
+  w : Var
+
+abbrev pub var_discrete : Discrete Var
+var_discrete = hlevel
+
+abbrev pub d_discrete : Discrete D
+d_discrete = hlevel
+
+abbrev pub T : Var → Tree Var D
+T x = query y (λ d. query z (λ e. answer (d.0 && e.0, d.1 && e.1)))
+T y = query z (λ d. answer (d.0, true))
+T z = query y (λ d. cond (d.1) (query w (λ e. answer (true, e.1))) (answer (true, false)))
+T w = answer (false, false)
+
+abbrev run : ℕ → Var → Option (D × D × D × D)
+run n v = map (λ σ. (σ x, σ y, σ z, σ w)) (solve var_discrete d_discrete (true, true) T n v)
+
+-- The columns are x, y, z, w.
+run_x : run 10 x ≡ some ((true, false), (true, true), (true, false), (false, false))
+unfolding solve iterate eval lookup upd
+run_x = refl
+
+out_of_fuel : run 1 x ≡ none
+unfolding solve iterate eval lookup upd
+out_of_fuel = refl
+
+-- The theorem at this system.
+example_correct : (n : ℕ) (v : Var) (σ : Var → D)
+  → solve var_discrete d_discrete (true, true) T n v ≡ some σ
+  → PartSolution var_discrete d_discrete (true, true) T v σ
+    (Reach var_discrete d_discrete (true, true) T σ v)
+example_correct = partial_correctness var_discrete d_discrete (true, true) T
