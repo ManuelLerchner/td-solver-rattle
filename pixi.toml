@@ -1,0 +1,43 @@
+[workspace]
+name = "td-solver-rattle"
+channels = ["conda-forge"]
+platforms = ["osx-arm64", "linux-64"]
+
+[tasks]
+setup = { cmd = "bash toolchain/antt.sh", description = "Build the proof checker, AnTT: about 10 minutes, once" }
+check = { cmd = "./.toolchain/antt check src", description = "Check the AnTT proofs" }
+test = { cmd = "bash tests/run.sh", description = "Check the proofs and examples, and that broken variants are rejected" }
+run-locks = { cmd = "./.toolchain/antt nf src/SideExample.antt lock_set_result", description = "Solve the lock-set analysis: lock_g, u7, u8, u14, u16, each (a held, b held)" }
+run-calls = { cmd = "./.toolchain/antt nf src/SideExample.antt calls_result", description = "Solve the recursive calls: main, entry, exit, reached" }
+
+# Rattle has no prebuilt compiler, and compiles for x86-64 Linux only.
+[feature.rattle]
+platforms = ["linux-64"]
+
+[feature.rattle.dependencies]
+bash = ">=5.2"
+bazelisk = "*"
+coreutils = ">=9"
+curl = "*"
+diffutils = "*"
+findutils = "*"
+gawk = "*"
+git = "*"
+grep = "*"
+gxx = "*"
+gzip = "*"
+sed = "*"
+tar = "*"
+
+[feature.rattle.activation.env]
+CARGO_HOME = "$PIXI_PROJECT_ROOT/.rattle/cargo"
+RUSTUP_HOME = "$PIXI_PROJECT_ROOT/.rattle/rustup"
+PATH = "$PIXI_PROJECT_ROOT/.rattle/cargo/bin:$PATH"
+
+[feature.rattle.tasks]
+preflight = { cmd = "bash toolchain/preflight.sh", description = "Is this machine able to bootstrap Rattle?" }
+fetch = { cmd = "bash toolchain/fetch.sh", description = "Get Rattle's source and the Rust that it pins" }
+bootstrap = { cmd = "bash toolchain/bootstrap.sh", depends-on = ["preflight", "fetch"], description = "Build the Rattle compiler: 4 to 6 hours" }
+
+[environments]
+rattle = ["rattle"]
