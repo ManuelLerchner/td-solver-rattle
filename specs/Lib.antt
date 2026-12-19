@@ -1,0 +1,57 @@
+-- What the contracts in src/*.rt say, in terms of the model in src/*.antt.
+
+pub mod Intervals
+pub mod Sets
+pub from Intervals use *
+pub from Sets use *
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.solver.types use App, Lit, Var, solver-Effect as Effect, solver-Equation as Equation, solver-Expr as Expr
+from native.List use get_or
+from std.Bool use Bool, false
+from std.List use List, map
+use std.Nat as unary
+use td.Check as check
+pub from td.Side use Domain
+use td.System as model
+
+-- Rattle's numbers are AnTT's native ones, and the model has those of std.
+abbrev pub unknown : ℕ → unary.ℕ
+unknown zero = unary.zero
+unknown (suc n) = unary.suc (unknown n)
+
+abbrev pub at : {A : Type 0} → List A → A → ℕ → A
+at table default x = get_or table x default
+
+mod _ {D Op : Type 0} (L : Domain D) (apply : Op → D → D → D) where
+  abbrev pub expr : Expr D Op → model.Expr L
+  expr (Lit d) = model.lit d
+  expr (Var x) = model.var (unknown x)
+  expr (App op a b) = model.app (apply op) (expr a) (expr b)
+
+  abbrev pub effects : List (Effect D Op) → List (unary.ℕ × model.Expr L)
+  effects = map (λ e. (unknown (e.to), expr (e.value)))
+
+  abbrev pub equation : Equation D Op → model.Equation L
+  equation q = record { rhs = expr (q.rhs); sides = effects (q.effects) }
+
+  -- The goal is solved, and the equation of every solved unknown holds.
+  abbrev pub Correct : List (Equation D Op) → ℕ → List Bool → List D → Type 0
+  Correct qs goal solved values =
+    model.Correct L (map equation qs) (unknown goal) (check.at solved false) (check.at values (L.bot))
+
+  abbrev pub only_solved : List Bool → Expr D Op → Bool
+  only_solved solved e = check.only_solved L (check.at solved false) (expr e)
+
+  abbrev pub den : List D → Expr D Op → D
+  den values e = model.den L (expr e) (check.at values (L.bot))
+
+  abbrev pub fits : List Bool → List D → Expr D Op → D → Bool
+  fits solved values e d = check.fits L (check.at solved false) (check.at values (L.bot)) (expr e) d
+
+  abbrev pub effects_fit : List Bool → List D → List (Effect D Op) → Bool
+  effects_fit solved values es = check.effects_fit L (check.at solved false) (check.at values (L.bot)) (effects es)
+
+  -- The check of the equations from `u` on.
+  abbrev pub all_fit : List Bool → List D → unary.ℕ → List (Equation D Op) → List Bool → Bool
+  all_fit solved values u qs = check.all_fit L (check.at solved false) (check.at values (L.bot)) u (map equation qs)

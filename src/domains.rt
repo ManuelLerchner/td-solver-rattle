@@ -1,0 +1,187 @@
+//! The domains of `Domains.antt`.
+
+use crate::solver::Domain;
+
+/// A set of numbers from `low` up to `high`, where `None` is infinity.
+#[derive(Clone, Copy)]
+pub enum Interval {
+    Empty,
+    Range(u64, Option<u64>),
+}
+
+#[derive(Clone, Copy)]
+pub enum IntervalOp {
+    Hull,
+    Common,
+    Plus,
+}
+
+fn upper_leq(a: Option<u64>, b: Option<u64>) -> bool
+    ensures { result ≡ specs.upper_leq a b }
+{
+    match (a, b) {
+        (_, None) => true,
+        (None, Some(_)) => false,
+        (Some(a), Some(b)) => a <= b,
+    }
+}
+
+fn least(a: u64, b: u64) -> u64
+    ensures { result ≡ cond (leb a b) a b }
+{
+    if a <= b { a } else { b }
+}
+
+fn most(a: u64, b: u64) -> u64
+    ensures { result ≡ cond (leb a b) b a }
+{
+    if a <= b { b } else { a }
+}
+
+impl Interval {
+    fn hull(self, other: Interval) -> Interval
+        ensures { result ≡ specs.hull self other }
+    {
+        match (self, other) {
+            (Interval::Empty, _) => other,
+            (_, Interval::Empty) => self,
+            (Interval::Range(a, b), Interval::Range(c, d)) => {
+                Interval::Range(least(a, c), if upper_leq(b, d) { d } else { b })
+            }
+        }
+    }
+
+    fn common(self, other: Interval) -> Interval
+        ensures { result ≡ specs.common self other }
+    {
+        match (self, other) {
+            (Interval::Range(a, b), Interval::Range(c, d)) => {
+                let low = most(a, c);
+                let high = if upper_leq(b, d) { b } else { d };
+                if upper_leq(Some(low), high) { Interval::Range(low, high) } else { Interval::Empty }
+            }
+            _ => Interval::Empty,
+        }
+    }
+
+    /// The model's numbers have no limit. Here a bound that doesn't fit is rounded outwards.
+    fn plus(self, other: Interval) -> Interval
+        ensures { result ≡ specs.plus self other }
+    {
+        match (self, other) {
+            (Interval::Range(a, b), Interval::Range(c, d)) => {
+                let high = match (b, d) {
+                    (Some(b), Some(d)) => if d <= u64::MAX - b { Some(b + d) } else { None },
+                    _ => None,
+                };
+                Interval::Range(if c <= u64::MAX - a { a + c } else { u64::MAX }, high)
+            }
+            _ => Interval::Empty,
+        }
+    }
+}
+
+impl Domain for Interval {
+    type Op = IntervalOp;
+    ghost domain = { specs.interval };
+    ghost operation = { specs.interval_op };
+
+    fn bot() -> Interval {
+        Interval::Empty
+    }
+
+    fn leq(self, other: Interval) -> bool {
+        match (self, other) {
+            (Interval::Empty, _) => true,
+            (Interval::Range(_, _), Interval::Empty) => false,
+            (Interval::Range(a, b), Interval::Range(c, d)) => c <= a && upper_leq(b, d),
+        }
+    }
+
+    fn widen(self, new: Interval) -> Interval {
+        match (self, new) {
+            (Interval::Empty, _) => new,
+            (_, Interval::Empty) => self,
+            (Interval::Range(a, b), Interval::Range(c, d)) => {
+                Interval::Range(if a <= c { a } else { 0 }, if upper_leq(d, b) { b } else { None })
+            }
+        }
+    }
+
+    fn apply(op: IntervalOp, left: Interval, right: Interval) -> Interval {
+        match op {
+            IntervalOp::Hull => left.hull(right),
+            IntervalOp::Common => left.common(right),
+            IntervalOp::Plus => left.plus(right),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum SetOp {
+    Union,
+    Intersection,
+    Difference,
+}
+
+fn apply_to_sets(op: SetOp, left: u64, right: u64) -> u64
+    ensures { result ≡ specs.set_op op left right }
+{
+    match op {
+        SetOp::Union => left | right,
+        SetOp::Intersection => left & right,
+        SetOp::Difference => left & !right,
+    }
+}
+
+/// What may hold, as one bit for each of up to 64 facts.
+#[derive(Clone, Copy)]
+pub struct May(pub u64);
+
+impl Domain for May {
+    type Op = SetOp;
+    ghost domain = { specs.may };
+    ghost operation = { specs.on_may };
+
+    fn bot() -> May {
+        May(0)
+    }
+
+    fn leq(self, other: May) -> bool {
+        self.0 & other.0 == self.0
+    }
+
+    fn widen(self, new: May) -> May {
+        May(self.0 | new.0)
+    }
+
+    fn apply(op: SetOp, left: May, right: May) -> May {
+        May(apply_to_sets(op, left.0, right.0))
+    }
+}
+
+/// What surely holds. It starts with all facts, also with those of the 64 that a system doesn't use.
+#[derive(Clone, Copy)]
+pub struct Must(pub u64);
+
+impl Domain for Must {
+    type Op = SetOp;
+    ghost domain = { specs.must };
+    ghost operation = { specs.on_must };
+
+    fn bot() -> Must {
+        Must(u64::MAX)
+    }
+
+    fn leq(self, other: Must) -> bool {
+        other.0 & self.0 == other.0
+    }
+
+    fn widen(self, new: Must) -> Must {
+        Must(self.0 & new.0)
+    }
+
+    fn apply(op: SetOp, left: Must, right: Must) -> Must {
+        Must(apply_to_sets(op, left.0, right.0))
+    }
+}

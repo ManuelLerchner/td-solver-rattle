@@ -2,11 +2,11 @@
 
 A verified top-down solver for abstract interpretation, with side effects. Given a system of inequalities `σ x ⊒ rhs x σ`, it solves only the unknowns that the one you ask for depends on.
 
-The solver and its proofs are written in AnTT, the proof language of [Rattle](https://github.com/anthropics/rattle). They are meant to become the specification of an efficient implementation in Rattle, which doesn't exist yet. Today the solver runs inside AnTT's evaluator, or as generated JavaScript in the [playground](#playground). Both are for small examples, not for real analyses.
+The solver and its proofs are written in AnTT, the proof language of [Rattle](https://github.com/anthropics/rattle). They are meant as the specification of the efficient implementation in [`src/solver.rt`](src/solver.rt), **which is tested but not yet proved**. The verified solver itself runs inside AnTT's evaluator, or as generated JavaScript in the [playground](#playground). Both are for small examples.
 
 ## Running it
 
-You need [pixi](https://pixi.sh), git, a C compiler and [rustup](https://rustup.rs).
+You need [pixi](https://pixi.sh), which brings everything else. On macOS the C compiler also needs Apple's command line tools.
 
 ```sh
 pixi run setup       # build the proof checker, about 10 minutes, once
@@ -64,6 +64,14 @@ This follows the Isabelle theories `TD_plain.thy` and `TD_side.thy` in `stilsche
 - Sarah Tilscher, Alexandra Graß, Helmut Seidl. [Verifying a Solver for Mixed Flow-Sensitive Analyses](https://doi.org/10.1007/978-3-032-28079-4_3). NFM 2026.
 - Sarah Tilscher, Alexandra Graß, Helmut Seidl, Yannick Stade. [Proving Total Correctness of Top-Down Solvers with Widening and Narrowing](https://doi.org/10.1007/s10817-026-09756-x). Journal of Automated Reasoning, 2026.
 
+## The Rattle implementation
+
+[`src/solver.rt`](src/solver.rt) searches for a solution as the model does, with tables in place of functions and one state that is changed in place. It then evaluates every solved equation again, and returns only a result that passes. [`src/Check.antt`](src/Check.antt) proves that whatever passes this check is correct, so the search needs no proof of correctness. [`src/domains.rt`](src/domains.rt) has the intervals and sets.
+
+`solve` promises this: if it returns a solution, `Correct` from [`src/System.antt`](src/System.antt) holds of it. [`specs/`](specs) translates the Rattle types into the model's and has the laws of the domains, and [`proofs/`](proofs) has the loop invariants. Rattle requires those two folder names.
+
+**The contracts haven't been checked yet**, since that needs the Rattle compiler, which takes hours to build. AnTT accepts the definitions in `specs/` and the lemmas in `proofs/Steps.antt`, against stand-ins for the types that the compiler generates. Until the rest is checked, `tests/rattle.js` compiles the code with `rustc`, without the contracts, and compares it with the extracted solver on 3,000 random systems.
+
 ## Limits
 
 - There is no narrowing, so results can be less precise than those of a solver with a warrowing operator.
@@ -88,6 +96,8 @@ The full bootstrap hasn't been run from this repository yet. Only the download a
 | `src/Solver.antt`, `src/Example.antt` | The plain solver and its example |
 | `src/Machine.antt` | Right-hand sides without closures |
 | `src/Domains.antt`, `src/System.antt`, `src/Playground.antt` | Domains, equations as data, and what the playground runs |
+| `src/*.rt`, `specs/`, `proofs/` | The implementation in Rattle with its contracts, not yet proved |
+| `src/Check.antt` | The check of a result, and its proof |
 | `site/` | The playground. `solver.js` is generated |
 | `src/Count.antt` | Sums and fuel, for the termination proof |
 | `tests/run.sh` | All tests, as CI runs them |

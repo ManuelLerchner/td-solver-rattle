@@ -1,0 +1,6 @@
+//! A side-effecting top-down solver. The `.antt` files beside this one are its model and the proofs about it.
+
+#![targets("x86_64-linux")]
+
+pub mod domains;
+pub mod solver;

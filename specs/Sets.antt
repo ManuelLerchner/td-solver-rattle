@@ -1,0 +1,63 @@
+-- Sets as the bits of a number, and their laws.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌-◌, ◌^◌
+from Rattle.solver.types use Difference, Intersection, Union, domains-May as May, domains-Must as Must, domains-SetOp as SetOp
+from native.Bits use bit_and-bit_or_self, bit_and_assoc, bit_and_comm, bit_and_self, bit_or_comm
+from native.Bool use eqb
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+from std.Bool use Bool, true
+from td.Side use Domain
+
+abbrev pub within : ℕ → ℕ → Bool
+within a b = eqb (bit_and a b) a
+
+same : {a b : ℕ} → a ≡ b → eqb a b ≡ true
+same p = grind_qf
+
+pub within_refl : (a : ℕ) → within a a ≡ true
+within_refl a = same (bit_and_self a)
+
+pub within_trans : (a b c : ℕ) → within a b ≡ true → within b c ≡ true → within a c ≡ true
+within_trans a b c p q =
+  let ab : bit_and a b ≡ a = grind_qf in
+  let bc : bit_and b c ≡ b = grind_qf in
+  same (ap (λ x. bit_and x c) (sym ab) ∙ bit_and_assoc a b c ∙ ap (bit_and a) bc ∙ ab)
+
+pub in_or : (a b : ℕ) → within a (bit_or a b) ≡ true
+in_or a b = same (bit_and-bit_or_self a b)
+
+pub or_in : (a b : ℕ) → within b (bit_or a b) ≡ true
+or_in a b = same (ap (bit_and b) (bit_or_comm a b) ∙ bit_and-bit_or_self b a)
+
+pub and_in : (a b : ℕ) → within (bit_and a b) a ≡ true
+and_in a b = same (bit_and_comm (bit_and a b) a ∙ sym (bit_and_assoc a a b) ∙ ap (λ x. bit_and x b) (bit_and_self a))
+
+pub in_and : (a b : ℕ) → within (bit_and a b) b ≡ true
+in_and a b = same (bit_and_assoc a b b ∙ ap (bit_and a) (bit_and_self b))
+
+abbrev pub may : Domain May
+may = record
+  { bot = record { field-0 = 0 }; leq = λ a b. within (a.field-0) (b.field-0)
+  ; widen = λ a b. record { field-0 = bit_or (a.field-0) (b.field-0) }
+  ; leq_refl = λ a. within_refl (a.field-0)
+  ; leq_trans = λ a b c. within_trans (a.field-0) (b.field-0) (c.field-0)
+  ; widen_old = λ a b. in_or (a.field-0) (b.field-0); widen_new = λ a b. or_in (a.field-0) (b.field-0) }
+
+abbrev pub must : Domain Must
+must = record
+  { bot = record { field-0 = 2 ^ 64 - 1 }; leq = λ a b. within (b.field-0) (a.field-0)
+  ; widen = λ a b. record { field-0 = bit_and (a.field-0) (b.field-0) }
+  ; leq_refl = λ a. within_refl (a.field-0)
+  ; leq_trans = λ a b c p q. within_trans (c.field-0) (b.field-0) (a.field-0) q p
+  ; widen_old = λ a b. and_in (a.field-0) (b.field-0); widen_new = λ a b. in_and (a.field-0) (b.field-0) }
+
+abbrev pub set_op : SetOp → ℕ → ℕ → ℕ
+set_op Union a b = bit_or a b
+set_op Intersection a b = bit_and a b
+set_op Difference a b = bit_and a (2 ^ 64 - 1 - b)
+
+abbrev pub on_may : SetOp → May → May → May
+on_may op a b = record { field-0 = set_op op (a.field-0) (b.field-0) }
+
+abbrev pub on_must : SetOp → Must → Must → Must
+on_must op a b = record { field-0 = set_op op (a.field-0) (b.field-0) }

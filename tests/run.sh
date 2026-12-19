@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the proofs from scratch, what the examples evaluate to, that broken variants are rejected,
-# and that the playground agrees with AnTT. Needs python3 and node.
+# and that the playground and the Rattle solver agree with the proofs. Needs python3, node and rustc.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -56,5 +56,6 @@ rejects "a wrong expected lock set" SideExample.antt \
   '≡ some ((true, true), (true, false), (false, false), (true, true)' lock_set
 
 if python3 toolchain/extract.py --check && node tests/site.js; then pass "playground"; else fail "playground"; fi
+node tests/rattle.js || fail "Rattle solver"
 
 exit $failed

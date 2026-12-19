@@ -1,0 +1,287 @@
+//! The side-effecting top-down solver. The search follows `Side.antt` function by function, with tables in
+//! place of functions and one state that is changed in place. `solve` then checks what it found, as in
+//! `Check.antt`, so its correctness doesn't rest on the search.
+
+pub trait Domain: Copy {
+    type Op: Copy;
+
+    /// The order, and what the operations mean. `specs.Domain` has the laws.
+    ghost domain: { specs.Domain Self };
+    ghost operation: { Self-Op → Self → Self → Self };
+
+    fn bot() -> Self
+        ensures { result ≡ domain.bot };
+    fn leq(self, other: Self) -> bool
+        ensures { result ≡ domain.leq self other };
+    /// Is above both. Chains of strict widenings have to be finite, or the solver runs out of fuel.
+    fn widen(self, new: Self) -> Self
+        ensures { result ≡ domain.widen self new };
+    fn apply(op: Self::Op, left: Self, right: Self) -> Self
+        ensures { result ≡ operation op left right };
+}
+
+#[derive(Drop)]
+#[total]
+pub enum Expr<D, Op> {
+    Lit(D),
+    Var(u32),
+    App(Op, Box<Expr<D, Op>>, Box<Expr<D, Op>>),
+}
+
+/// Solving this one contributes `value` to the unknown `to`.
+#[derive(Drop)]
+#[total]
+pub struct Effect<D, Op> {
+    pub to: u32,
+    pub value: Expr<D, Op>,
+}
+
+#[derive(Drop)]
+#[total]
+pub struct Equation<D, Op> {
+    pub effects: Vec<Effect<D, Op>>,
+    pub rhs: Expr<D, Op>,
+}
+
+#[derive(Drop)]
+pub struct Solution<D> {
+    pub solved: Vec<bool>,
+    pub values: Vec<D>,
+}
+
+/// Positions past the end hold a default, as in `Check.antt`, so no index can be out of bounds.
+fn at<T: Copy>(table: &[T], default: T, x: u32) -> T
+    ensures { result ≡ specs.at table.now default x }
+{
+    let x = x as usize;
+    if x < table.len() { table[x] } else { default }
+}
+
+fn put<T: Copy>(table: &mut Vec<T>, x: u32, value: T) {
+    let x = x as usize;
+    if x < table.len() {
+        table[x] = value;
+    }
+}
+
+/// The search. `None` or `false` means that the fuel ran out, and then the state means nothing.
+#[derive(Drop)]
+struct Solver<'a, D: Domain> {
+    equations: &'a [Equation<D, D::Op>],
+    /// The unknowns that are being solved, further up the stack.
+    called: Vec<bool>,
+    /// For each unknown, those whose evaluation read it. The model's lists have the newest first.
+    readers: Vec<Vec<u32>>,
+    stable: Vec<bool>,
+    values: Vec<D>,
+}
+
+impl<'a, D: Domain> Solver<'a, D> {
+    fn new(equations: &'a [Equation<D, D::Op>]) -> Solver<'a, D> {
+        let mut solver = Solver {
+            equations,
+            called: Vec::new(),
+            readers: Vec::new(),
+            stable: Vec::new(),
+            values: Vec::new(),
+        };
+        for _ in 0..equations.len() {
+            solver.called.push(false);
+            solver.readers.push(Vec::new());
+            solver.stable.push(false);
+            solver.values.push(D::bot());
+        }
+        solver
+    }
+
+    fn value(&self, x: u32) -> D {
+        at(&self.values, D::bot(), x)
+    }
+
+    fn take_readers(&mut self, x: u32) -> Vec<u32> {
+        let x = x as usize;
+        if x < self.readers.len() { std::mem::replace(&mut self.readers[x], Vec::new()) } else { Vec::new() }
+    }
+
+    fn add_reader(&mut self, x: u32, reader: u32) {
+        let x = x as usize;
+        if x < self.readers.len() {
+            self.readers[x].push(reader);
+        }
+    }
+
+    /// Whatever read `x`, directly or not, has to be solved again.
+    fn destab(&mut self, fuel: u32, x: u32) -> bool {
+        if fuel == 0 {
+            return false;
+        }
+        let mut readers = self.take_readers(x);
+        while let Some(reader) = readers.pop() {
+            put(&mut self.stable, reader, false);
+            if !self.destab(fuel - 1, reader) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn raise(&mut self, fuel: u32, x: u32, value: D) -> bool {
+        if !self.destab(fuel, x) {
+            return false;
+        }
+        let widened = self.value(x).widen(value);
+        put(&mut self.values, x, widened);
+        true
+    }
+
+    fn ask_for(&mut self, fuel: u32, reader: u32, x: u32) -> Option<D> {
+        let value = if at(&self.called, false, x) {
+            self.value(x)
+        } else {
+            put(&mut self.called, x, true);
+            let value = self.iterate(fuel, x)?;
+            put(&mut self.called, x, false);
+            value
+        };
+        self.add_reader(x, reader);
+        Some(value)
+    }
+
+    fn eval(&mut self, fuel: u32, reader: u32, expr: &Expr<D, D::Op>) -> Option<D> {
+        match expr {
+            Expr::Lit(value) => Some(*value),
+            Expr::Var(x) => self.ask_for(fuel, reader, *x),
+            Expr::App(op, left, right) => {
+                let left = self.eval(fuel, reader, left)?;
+                let right = self.eval(fuel, reader, right)?;
+                Some(D::apply(*op, left, right))
+            }
+        }
+    }
+
+    fn eval_equation(&mut self, fuel: u32, x: u32) -> Option<D> {
+        let equations = self.equations;
+        if x as usize >= equations.len() {
+            return None;
+        }
+        let equation = &equations[x as usize];
+        for effect in &equation.effects {
+            let value = self.eval(fuel, x, &effect.value)?;
+            if !value.leq(self.value(effect.to)) && !self.raise(fuel, effect.to, value) {
+                return None;
+            }
+        }
+        self.eval(fuel, x, &equation.rhs)
+    }
+
+    /// Evaluates `x` until nothing that it read has changed meanwhile.
+    fn repeat(&mut self, fuel: u32, x: u32) -> Option<D> {
+        let mut rounds = fuel;
+        while rounds > 0 {
+            rounds -= 1;
+            put(&mut self.stable, x, true);
+            let value = self.eval_equation(fuel, x)?;
+            if at(&self.stable, false, x) {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    fn iterate(&mut self, fuel: u32, x: u32) -> Option<D> {
+        if fuel == 0 {
+            return None;
+        }
+        if at(&self.stable, false, x) {
+            return Some(self.value(x));
+        }
+        let value = self.repeat(fuel - 1, x)?;
+        if value.leq(self.value(x)) {
+            return Some(self.value(x));
+        }
+        if !self.raise(fuel - 1, x, value) {
+            return None;
+        }
+        self.iterate(fuel - 1, x)
+    }
+}
+
+fn search<D: Domain>(equations: &[Equation<D, D::Op>], goal: u32, fuel: u32) -> Option<Solution<D>> {
+    let mut solver = Solver::new(equations);
+    put(&mut solver.called, goal, true);
+    solver.iterate(fuel, goal)?;
+    let Solver { equations: _, called: _, readers: _, stable, values } = solver;
+    Some(Solution { solved: stable, values })
+}
+
+// The check, with the names of `Check.antt`.
+
+fn only_solved<D: Domain>(solved: &[bool], expr: &Expr<D, D::Op>) -> bool
+    ensures { result ≡ specs.only_solved D-Domain.domain D-Domain.operation solved.now expr.now }
+{
+    match expr {
+        Expr::Lit(_) => true,
+        Expr::Var(x) => at(solved, false, *x),
+        Expr::App(_, left, right) => only_solved(solved, left) && only_solved(solved, right),
+    }
+}
+
+fn den<D: Domain>(values: &[D], expr: &Expr<D, D::Op>) -> D
+    ensures { result ≡ specs.den D-Domain.domain D-Domain.operation values.now expr.now }
+{
+    match expr {
+        Expr::Lit(value) => *value,
+        Expr::Var(x) => at(values, D::bot(), *x),
+        Expr::App(op, left, right) => D::apply(*op, den(values, left), den(values, right)),
+    }
+}
+
+fn fits<D: Domain>(solved: &[bool], values: &[D], expr: &Expr<D, D::Op>, bound: D) -> bool
+    ensures { result ≡ specs.fits D-Domain.domain D-Domain.operation solved.now values.now expr.now bound }
+{
+    only_solved(solved, expr) && den(values, expr).leq(bound)
+}
+
+fn effects_fit<D: Domain>(solved: &[bool], values: &[D], effects: &[Effect<D, D::Op>]) -> bool
+    ensures { result ≡ specs.effects_fit D-Domain.domain D-Domain.operation solved.now values.now effects.now }
+{
+    for effect in effects {
+        if !fits(solved, values, &effect.value, at(values, D::bot(), effect.to)) {
+            return false;
+        }
+    }
+    true
+}
+
+fn accepts<D: Domain>(equations: &[Equation<D, D::Op>], goal: u32, solved: &[bool], values: &[D]) -> bool
+    ensures { result ≡ true → specs.Correct D-Domain.domain D-Domain.operation equations.now goal solved.now values.now }
+{
+    if solved.len() != equations.len() || !at(solved, false, goal) {
+        return false;
+    }
+    let mut u: u32 = 0;
+    for equation in equations {
+        if at(solved, false, u) {
+            if !fits(solved, values, &equation.rhs, at(values, D::bot(), u)) {
+                return false;
+            }
+            if !effects_fit(solved, values, &equation.effects) {
+                return false;
+            }
+        }
+        if u == u32::MAX {
+            return false;
+        }
+        u += 1;
+    }
+    true
+}
+
+/// Solves `goal` and all that it depends on. An unknown is a position in `equations`. `None` means that the
+/// fuel ran out, or that `goal` or an unknown that it needs has no equation.
+pub fn solve<D: Domain>(equations: &[Equation<D, D::Op>], goal: u32, fuel: u32) -> Option<Solution<D>>
+    ensures { (found : _) → result ≡ Some found → specs.Correct D-Domain.domain D-Domain.operation equations.now goal found.solved found.values }
+{
+    let found = search(equations, goal, fuel)?;
+    if accepts(equations, goal, &found.solved, &found.values) { Some(found) } else { None }
+}
