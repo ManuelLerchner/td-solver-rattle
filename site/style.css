@@ -36,15 +36,34 @@ select { font: inherit; color: inherit; background: var(--panel); border: 1px so
 .editor pre .side { color: var(--side); font-weight: 700; }
 .editor pre .mistake { color: var(--mistake); font-weight: 700; }
 .editor textarea { flex: 1; min-width: 0; padding-right: .75rem; resize: none; outline: 0; background: none; color: inherit; tab-size: 2; }
+#program { margin: 2rem 0; }
 #exact { margin-top: 3rem; }
-#exact > h2 { font-size: 1.15rem; }
-#exact > p { max-width: 46rem; }
+#program > h2, #exact > h2 { font-size: 1.15rem; }
+#program > p, #exact > p { max-width: 46rem; }
 figure { margin: 0; }
 figcaption { margin-bottom: .4rem; font-weight: 700; }
 figure pre { max-height: 32rem; margin: 0; padding: .75rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel); border: 1px solid var(--rule); border-radius: 4px; font-size: .85rem; line-height: 1.5; }
 figure pre:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 figure pre .name { color: var(--quiet); }
 figure pre .side { font-weight: 600; }
+.graph { overflow-x: auto; background: var(--panel); border: 1px solid var(--rule); border-radius: 4px; }
+.graph svg { display: block; width: 100%; min-width: 30rem; max-width: 40rem; margin: 0 auto; }
+.graph path { fill: none; stroke: var(--quiet); stroke-width: 1.5; }
+.graph path.side { stroke: var(--side); stroke-dasharray: 6 4; }
+.graph path.reads { stroke: var(--quiet); stroke-dasharray: 2 4; }
+.graph path.tip { fill: var(--quiet); stroke: none; }
+.graph path.tip.side { fill: var(--side); }
+.graph text { font: 13px var(--mono); fill: var(--ink); text-anchor: middle; }
+.graph .label { paint-order: stroke; stroke: var(--panel); stroke-width: 9px; stroke-linejoin: round; }
+.graph .label.beside { text-anchor: start; }
+.graph .label.side { fill: var(--side); }
+.graph .label.reads { fill: var(--quiet); }
+.graph rect { fill: var(--page); stroke: var(--quiet); }
+.graph .value { fill: var(--accent); font-weight: 600; }
+.graph .goal rect { stroke: var(--accent); stroke-width: 2.5; }
+.graph .received rect { stroke: var(--side); stroke-width: 2; stroke-dasharray: 6 4; }
+.graph .unsolved rect { stroke: var(--rule); }
+.graph .unsolved text { fill: var(--quiet); }
 #status { min-height: 1.55em; }
 #status.mistake { color: var(--mistake); }
 table { width: 100%; border-collapse: collapse; }

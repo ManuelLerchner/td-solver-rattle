@@ -49,6 +49,23 @@ function legend(system) {
   return `A set says for each of ${system.elements.join(", ")} whether it is in the set, in this order.`;
 }
 
+// What is known about an unknown, for the table and the graph.
+function kindOf(system, row) {
+  return row.name === system.goal ? "goal" : row.solved ? "solved" : row.received ? "received" : "unsolved";
+}
+const KINDS = { goal: "asked for", solved: "solved", received: "side effects only", unsolved: "not needed" };
+const valueOf = (system, row) => row.solved || row.received ? TdSystem.show(system, row.value) : "–";
+
+// The graph belongs to the example. Its values are shown only as long as the equations are the example's too.
+function drawProgram() {
+  const example = EXAMPLES[menu.value], system = TdSystem.parse(example.text), edited = box.value !== example.text;
+  const found = edited ? [] : TdSystem.solve(system).rows, row = (name) => found.find((r) => r.name === name);
+  element("source").textContent = example.program;
+  element("edited").hidden = !edited;
+  TdGraph.draw(element("graph"), example, system, (name) => edited ? { value: "", kind: "solved" }
+    : { value: valueOf(system, row(name)), kind: kindOf(system, row(name)) });
+}
+
 function explain(error) {
   // Browsers word an exhausted stack differently, so only the kind of error is looked at.
   if (error instanceof RangeError || error.name === "InternalError") {
@@ -59,16 +76,16 @@ function explain(error) {
 }
 
 function run() {
+  drawProgram();
   try {
     const system = TdSystem.parse(box.value), result = TdSystem.solve(system);
     rows.replaceChildren(...result.rows.map((r) => {
       const tr = document.createElement("tr");
-      if (!r.solved && !r.received) tr.className = "unsolved";
+      tr.className = kindOf(system, r);
       const name = document.createElement("th");
       name.scope = "row";
       name.textContent = r.name;
-      tr.append(name, cell(r.solved || r.received ? TdSystem.show(system, r.value) : "–", "value"),
-        cell(r.name === system.goal ? "asked for" : r.solved ? "solved" : r.received ? "side effects only" : "not needed"),
+      tr.append(name, cell(valueOf(system, r), "value"), cell(KINDS[kindOf(system, r)]),
         cell(contributors(system, result, r.name).join(", "), "side"));
       return tr;
     }));

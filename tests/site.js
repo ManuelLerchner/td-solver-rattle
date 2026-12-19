@@ -7,6 +7,7 @@ const path = require("node:path");
 const assert = require("node:assert/strict");
 const Sys = require("../site/system.js");
 const examples = require("../site/examples.js");
+const Graph = require("../site/graph.js");
 const { randomSystems, largeSystems } = require("./systems.js");
 const root = path.join(__dirname, "..");
 
@@ -27,6 +28,18 @@ for (const { name, text } of examples) {
   assert.deepEqual(found, expected[name], name);
 }
 console.log(`ok    ${examples.length} examples`);
+
+// A graph has the unknowns of the equations, and an edge for each that an equation reads.
+const reads = (e) => e === null || "lit" in e ? [] : "var" in e ? [e.var] : [...reads(e.left), ...reads(e.right)];
+for (const { name, text, program, graph } of examples) {
+  const system = Sys.parse(text);
+  assert.ok(program, name);
+  assert.deepEqual(Object.keys(graph.nodes).sort(), system.unknowns.map((u) => u.name).sort(), name);
+  assert.deepEqual(graph.edges.map(([from, to]) => `${from} ${to}`).sort(),
+    system.unknowns.flatMap((u) => [...new Set(reads(u.rhs))].map((from) => `${from} ${u.name}`)).sort(), name);
+  for (const pair of Object.keys(graph.sides ?? {})) assert.ok(Graph.effects(system).some((e) => e.join(" ") === pair), `${name}: ${pair}`);
+}
+console.log("ok    the examples' graphs match their equations");
 
 const refused = [
   ["", 1, /Start with a domain/], ["domain sign\na = 1", 1, /A domain is/], ["domain interval\n", 2, /no equations/],

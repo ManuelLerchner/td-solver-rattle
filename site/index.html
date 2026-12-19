@@ -11,6 +11,8 @@
 <body>
 <nav aria-label="Main">
   <a class="home" href="./"><img src="logo.svg" alt="" width="28" height="28">TD solver</a>
+  <a href="#program">Program</a>
+  <a href="#equations">Equations</a>
   <a href="#exact">Input and output</a>
   <a href="#syntax">Syntax</a>
   <a href="#proved">Proofs</a>
@@ -31,7 +33,16 @@
   <p id="note"></p>
 </div>
 
-<div class="panes">
+<section id="program">
+  <h2>Program and control-flow graph</h2>
+  <p>Each node is an unknown: the facts that hold at that point of the program. An arrow is a statement between two points, and a <span class="side">dashed arrow</span> is a side effect. A dotted one is only read to have that point solved. <span id="edited" hidden>You changed the equations, so this is still the example as it was, without values.</span></p>
+  <div class="panes">
+    <figure><figcaption id="source-title">Program</figcaption><pre id="source" tabindex="0" role="region" aria-labelledby="source-title"></pre></figure>
+    <figure><figcaption>Control-flow graph</figcaption><div class="graph"><svg id="graph" role="img"></svg></div></figure>
+  </div>
+</section>
+
+<div class="panes" id="equations">
   <section aria-labelledby="system-title">
     <h2 id="system-title"><label for="system">Equations</label></h2>
     <div class="editor">
@@ -93,6 +104,7 @@
 <script src="solver.js"></script>
 <script src="system.js"></script>
 <script src="examples.js"></script>
+<script src="graph.js"></script>
 <script src="page.js"></script>
 </body>
 </html>
