@@ -1,0 +1,68 @@
+-- Right-hand sides without closures, for an implementation in Rattle: a machine with first-order
+-- states `S`. `tree` turns one into the trees that Side.antt solves.
+
+from std.Nat use le_of_suc-le-suc, le_refl, lt_of_lt_of_le, not-suc-le-zero, suc, zero, ℕ, ◌<◌
+from std.Path use ap, fun_ext, path_j, refl, ◌∙◌, ◌≡◌
+from td.Side use Tree, answer, query, side
+
+mod _ {X : Type 0} {D : X → Type 0} where
+  -- What a right-hand side does next. After a query it resumes from `resume s y d`.
+  pub data Action (S A : Type 0) : Type 0 where
+    return : A → Action S A
+    ask : X → S → Action S A
+    tell : (y : X) → D y → S → Action S A
+
+  pub record Machine (S A : Type 0) : Type 0 where
+    pub act : S → Action S A
+    pub resume : S → (y : X) → D y → S
+    -- Every step lowers `left`, so a right-hand side ends.
+    pub left : S → ℕ
+    pub ask_ends : (s s' : S) (y : X) → act s ≡ ask y s' → (d : D y) → left (resume s' y d) < left s
+    pub tell_ends : (s s' : S) (y : X) (d : D y) → act s ≡ tell y d s' → left s' < left s
+
+  mod _ {S A : Type 0} (M : Machine S A) where
+    abbrev Rest : S → Type 0
+    Rest s = (s' : S) → M.left s' < M.left s → Tree X D A
+
+    abbrev node : (s : S) (a : Action S A) → M.act s ≡ a → Rest s → Tree X D A
+    node s (return a) e rest = answer a
+    node s (ask y s') e rest = query y (λ d. rest (M.resume s' y d) (M.ask_ends s s' y e d))
+    node s (tell y d s') e rest = side y d (rest s' (M.tell_ends s s' y d e))
+
+    -- `n` bounds the steps that are left.
+    within : (n : ℕ) (s : S) → M.left s < n → Tree X D A
+    within zero s l = absurd (not-suc-le-zero l)
+    within (suc n) s l =
+      node s (M.act s) refl (λ s' k. within n s' (lt_of_lt_of_le k (le_of_suc-le-suc l)))
+
+    pub tree : S → Tree X D A
+    tree s = within (suc (M.left s)) s (le_refl (suc (M.left s)))
+
+    node_ext : (s : S) (a : Action S A) (e : M.act s ≡ a) (f g : Rest s)
+      → ((s' : S) (l : M.left s' < M.left s) → f s' l ≡ g s' l) → node s a e f ≡ node s a e g
+    node_ext s (return a) e f g h = refl
+    node_ext s (ask y s') e f g h = ap (query y) (fun_ext (λ d. h (M.resume s' y d) (M.ask_ends s s' y e d)))
+    node_ext s (tell y d s') e f g h = ap (side y d) (h s' (M.tell_ends s s' y d e))
+
+    within_any : (n m : ℕ) (s : S) (l : M.left s < n) (k : M.left s < m) → within n s l ≡ within m s k
+    unfolding within
+    within_any zero m s l k = absurd (not-suc-le-zero l)
+    within_any (suc n) zero s l k = absurd (not-suc-le-zero k)
+    within_any (suc n) (suc m) s l k = node_ext s (M.act s) refl _ _ (λ s' z. within_any n m s' _ _)
+
+    tree_node : (s : S) (a : Action S A) (e : M.act s ≡ a) → tree s ≡ node s a e (λ s' _. tree s')
+    unfolding tree within
+    tree_node s a e =
+      node_ext s (M.act s) refl _ _ (λ s' l. within_any (M.left s) (suc (M.left s')) s' _ (le_refl (suc (M.left s'))))
+        ∙ path_j (λ b q. node s (M.act s) refl (λ s' _. tree s') ≡ node s b q (λ s' _. tree s')) refl e
+
+    -- One step of the machine is one node of its tree.
+    pub tree_return : (s : S) (a : A) → M.act s ≡ return a → tree s ≡ answer a
+    tree_return s a e = tree_node s (return a) e
+
+    pub tree_ask : (s s' : S) (y : X) → M.act s ≡ ask y s'
+      → tree s ≡ query y (λ d. tree (M.resume s' y d))
+    tree_ask s s' y e = tree_node s (ask y s') e
+
+    pub tree_tell : (s s' : S) (y : X) (d : D y) → M.act s ≡ tell y d s' → tree s ≡ side y d (tree s')
+    tree_tell s s' y d e = tree_node s (tell y d s') e
