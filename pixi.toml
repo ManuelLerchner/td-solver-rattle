@@ -10,13 +10,17 @@ nodejs = ">=22"
 python = ">=3.12"
 # AnTT names a nightly Rust, but uses nothing that a stable one of that version lacks.
 rust = ">=1.99"
+# These two compile the playground's solver.
+rust-std-wasm32-unknown-unknown = ">=1.99"
+lld = "*"
 
 [tasks]
 setup = { cmd = "bash toolchain/antt.sh", description = "Build the proof checker, AnTT: about 10 minutes, once" }
 check = { cmd = "./.toolchain/antt check src", description = "Check the AnTT proofs" }
-test = { cmd = "bash tests/run.sh", description = "Check the proofs and examples, and that broken variants are rejected" }
-extract = { cmd = "python toolchain/extract.py", description = "Generate the playground's solver from the checked definitions" }
-playground = { cmd = "python -m http.server 8000 --bind 127.0.0.1 --directory site", description = "Serve the playground at http://127.0.0.1:8000" }
+wasm = { cmd = "node toolchain/wasm.js", description = "Compile the Rattle solver for the playground" }
+test = { cmd = "bash tests/run.sh", depends-on = ["wasm"], description = "Check the proofs and examples, and that broken variants are rejected" }
+extract = { cmd = "python toolchain/extract.py", description = "Generate the JavaScript that the tests compare the solver with, from the checked definitions" }
+playground = { cmd = "python -m http.server 8000 --bind 127.0.0.1 --directory site", depends-on = ["wasm"], description = "Serve the playground at http://127.0.0.1:8000" }
 run-locks = { cmd = "./.toolchain/antt nf src/SideExample.antt lock_set_result", description = "Solve the lock-set analysis: lock_g, u7, u8, u14, u16, each (a held, b held)" }
 run-calls = { cmd = "./.toolchain/antt nf src/SideExample.antt calls_result", description = "Solve the recursive calls: main, entry, exit, reached" }
 

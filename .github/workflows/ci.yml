@@ -36,8 +36,12 @@ jobs:
         with:
           path: .toolchain
           key: ${{ steps.antt.outputs.cache-primary-key }}
+      - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
+        with:
+          pixi-version: v0.84.1
+          locked: true
       - name: Test
-        run: bash tests/run.sh
+        run: pixi run --locked test
 
   toolchain:
     runs-on: ubuntu-24.04

@@ -2,7 +2,7 @@
 
 A verified top-down solver for abstract interpretation, with side effects. Given a system of inequalities `σ x ⊒ rhs x σ`, it solves only the unknowns that the one you ask for depends on.
 
-The solver and its proofs are written in AnTT, the proof language of [Rattle](https://github.com/anthropics/rattle). They are meant as the specification of the efficient implementation in [`src/solver.rt`](src/solver.rt), **which is tested but not yet proved**. The verified solver itself runs inside AnTT's evaluator, or as generated JavaScript in the [playground](#playground). Both are for small examples.
+The solver and its proofs are written in AnTT, the proof language of [Rattle](https://github.com/anthropics/rattle). They are the specification of the efficient implementation in [`src/solver.rt`](src/solver.rt), **whose contracts are proved as well**: every result that it returns is correct. The verified solver itself runs inside AnTT's evaluator, for small examples. The [playground](#playground) runs the Rattle code.
 
 ## Running it
 
@@ -28,9 +28,9 @@ for the unknowns `main`, `entry`, `exit` and `reached`. A pair says whether the 
 pixi run playground   # then open http://127.0.0.1:8000
 ```
 
-Write a system of equations over intervals or sets, and the page solves it as you type. Everything runs in the browser.
+Write a system of equations over intervals or sets, and the page solves it as you type. Everything runs in the browser: the solver is [`src/solver.rt`](src/solver.rt), compiled to WebAssembly.
 
-`toolchain/extract.py` generates the page's solver, `site/solver.js`, from the checked definitions in `src/Playground.antt`, and leaves out types and proofs. After a change to the solver, run `pixi run extract`. The extraction isn't verified. Additions, comparisons of numbers and table updates are written by hand in JavaScript, so that large systems don't run out of stack. Two checks guard this: the tests compare 150 random systems with AnTT's own evaluation, and the page evaluates every solved equation again before it shows a result.
+`toolchain/wasm.js` removes the contracts, and has `rustc` compile what is left to `site/solver.wasm`. Rattle's own compiler makes programs for x86-64 Linux only. Nothing proves that `rustc` keeps the meaning of the code, so the tests compare this file with the model on 3,000 random systems. For that, `toolchain/extract.py` generates JavaScript from the checked definitions in `src/Playground.antt`, as `tests/extracted.js`. After a change to the model, run `pixi run extract`. That translation isn't verified either, and the tests compare it with AnTT's own evaluation.
 
 `.github/workflows/pages.yml` publishes `site/` to GitHub Pages from `main`.
 
@@ -70,7 +70,16 @@ This follows the Isabelle theories `TD_plain.thy` and `TD_side.thy` in `stilsche
 
 `solve` promises this: if it returns a solution, `Correct` from [`src/System.antt`](src/System.antt) holds of it. [`specs/`](specs) translates the Rattle types into the model's and has the laws of the domains, and [`proofs/`](proofs) has the loop invariants. Rattle requires those two folder names.
 
-**The contracts haven't been checked yet**, since that needs the Rattle compiler, which takes hours to build. AnTT accepts the definitions in `specs/` and the lemmas in `proofs/Steps.antt`, against stand-ins for the types that the compiler generates. Until the rest is checked, `tests/rattle.js` compiles the code with `rustc`, without the contracts, and compares it with the extracted solver on 3,000 random systems.
+The contracts don't say that the search ends, or that it finds a result: `solve` may return `None`. Termination is proved for the model only.
+
+Rattle's compiler proves the contracts. With this folder as `solver` in Rattle's own source tree, and `@rattle//` replaced by `//` in `BUILD.bazel`, run
+
+```sh
+bazelisk build //solver:solver     # proves everything, about 7 minutes with the libraries
+bazelisk run //solver:solver.dev   # a quick trial while you work on a proof
+```
+
+CI doesn't do this, since it needs the compiler below. Using Rattle as a module from this folder, as `MODULE.bazel` is meant to allow, is untested. `tests/rattle.js` compiles the code with `rustc`, without the contracts.
 
 ## Limits
 
@@ -86,7 +95,7 @@ Rattle has no prebuilt compiler. On x86-64 Linux with AVX2 and 32 GiB of memory,
 pixi run -e rattle bootstrap
 ```
 
-The full bootstrap hasn't been run from this repository yet. Only the download and its first stage, which builds AnTT, have been tested.
+It also worked in a container with 20 GiB of memory and 10 cores, in under 4 and a half hours.
 
 ## Layout
 
@@ -96,9 +105,10 @@ The full bootstrap hasn't been run from this repository yet. Only the download a
 | `src/Solver.antt`, `src/Example.antt` | The plain solver and its example |
 | `src/Machine.antt` | Right-hand sides without closures |
 | `src/Domains.antt`, `src/System.antt`, `src/Playground.antt` | Domains, equations as data, and what the playground runs |
-| `src/*.rt`, `specs/`, `proofs/` | The implementation in Rattle with its contracts, not yet proved |
+| `src/*.rt`, `specs/`, `proofs/` | The implementation in Rattle with its contracts and their proofs |
 | `src/Check.antt` | The check of a result, and its proof |
-| `site/` | The playground. `solver.js` is generated |
+| `site/`, `web/` | The playground, and the Rust code between the page and the solver |
+| `tests/model.js`, `tests/extracted.js` | The model as generated JavaScript, to compare the Rattle solver with |
 | `src/Count.antt` | Sums and fuel, for the termination proof |
 | `tests/run.sh` | All tests, as CI runs them |
 | `toolchain/` | Builds AnTT and Rattle at a pinned commit |

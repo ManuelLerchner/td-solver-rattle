@@ -28,12 +28,12 @@ function number(mistake) {
   lines.scrollTop = box.scrollTop;
 }
 
-// Shows a text in AnTT's notation, with its comments and side effects set apart.
+// Shows Rust code, with its comments and side effects set apart.
 function code(id, text) {
-  element(id).replaceChildren(...text.split(/(--.*|sides = \(.*(?=\[\]))/).map((part, i) => {
+  element(id).replaceChildren(...text.split(/(\/\/.*|Effect \{.*\}(?=\]))/).map((part, i) => {
     if (i % 2 === 0) return part;
     const name = document.createElement("span");
-    name.className = part.startsWith("--") ? "name" : "side";
+    name.className = part.startsWith("//") ? "name" : "side";
     name.textContent = part;
     return name;
   }));
@@ -45,8 +45,8 @@ function contributors(system, result, name) {
 }
 
 function legend(system) {
-  if (system.domain === "interval") return "An interval is some (lower, upper), where none as the upper bound means ∞. The empty interval is none.";
-  return `A set says for each of ${system.elements.join(", ")} whether it is in the set, in this order.`;
+  if (system.domain === "interval") return "An upper bound of None means ∞.";
+  return `A set has one bit for each element, from the right: ${system.elements.join(", ")}.`;
 }
 
 // What is known about an unknown, for the table and the graph.
@@ -69,8 +69,7 @@ function drawProgram() {
 function explain(error) {
   // Browsers word an exhausted stack differently, so only the kind of error is looked at.
   if (error instanceof RangeError || error.name === "InternalError") {
-    return error.message === "a number is too large" ? "A number became too large for this page."
-      : "This system needs more stack than the browser gives. Try a smaller one.";
+    return "This system needs more stack than the browser gives. Try a smaller one.";
   }
   return `This is a bug in the page, not in your system: ${error.message}`;
 }
@@ -90,14 +89,14 @@ function run() {
       return tr;
     }));
     code("input", TdSystem.input(system));
-    code("output", TdSystem.output(system, result));
+    code("output", TdSystem.output(result));
     element("legend").textContent = legend(system);
     number(0);
     const solved = result.rows.filter((r) => r.solved).length;
-    tell(`Solved ${solved} of ${result.rows.length} unknowns. Checked again: ${result.checked === 1 ? "1 inequality holds" : `all ${result.checked} inequalities hold`}.`, false);
+    tell(`Solved ${solved} of ${result.rows.length} unknowns. The solver checked each of them again.`, false);
   } catch (error) {
     rows.replaceChildren();
-    for (const id of ["input", "output"]) code(id, "-- Nothing to show until the system is solved.");
+    for (const id of ["input", "output"]) code(id, "// Nothing to show until the system is solved.");
     element("legend").textContent = "";
     const mistake = error instanceof TdSystem.Mistake;
     number(mistake ? error.line : 0);
@@ -123,4 +122,6 @@ function load() {
 }
 menu.addEventListener("change", load);
 menu.selectedIndex = 0;
-load();
+fetch("solver.wasm").then((r) => { if (!r.ok) throw new Error(`solver.wasm: ${r.status}`); return r.arrayBuffer(); })
+  .then(TdSolver.load).then(load)
+  .catch((error) => tell(`The solver can't be loaded. ${error.message}`, true));

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Top-down solver playground</title>
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
@@ -24,7 +24,7 @@
 <main>
 <header>
   <h1>Top-down solver playground</h1>
-  <p>Write a system of equations over an abstract domain. A solver extracted from a machine-checked proof computes a post-solution as you type. An equation can also have <strong class="side">side effects</strong>: with <code>+=</code> it contributes to other unknowns.</p>
+  <p>Write a system of equations over an abstract domain. A solver whose source code has a machine-checked contract computes a post-solution as you type. An equation can also have <strong class="side">side effects</strong>: with <code>+=</code> it contributes to other unknowns.</p>
 </header>
 
 <div class="bar">
@@ -62,7 +62,7 @@
 
 <section id="exact">
   <h2>What the solver receives and returns</h2>
-  <p>The same system after parsing, and the solver's raw answer, in the notation of AnTT. An unknown is its number, and the comments give its name. <span class="side">Side effects</span> are the <code>sides</code> of an equation: pairs of the unknown that receives one and its value. <span id="legend"></span></p>
+  <p>The call of <code>solve</code> in <code>src/solver.rt</code> that your system becomes, and what it returns. An unknown is its number, and the comments give its name. <span class="side">Side effects</span> are the <code>effects</code> of an equation. <span id="legend"></span></p>
   <div class="panes">
     <figure><figcaption id="input-title">Input</figcaption><pre id="input" tabindex="0" role="region" aria-labelledby="input-title"></pre></figure>
     <figure><figcaption id="output-title">Output</figcaption><pre id="output" tabindex="0" role="region" aria-labelledby="output-title"></pre></figure>
@@ -86,8 +86,9 @@
   <p>It starts at the unknown you ask for and solves only what that one depends on. When a value changes, whatever read it is solved again. Every change is widened: in the interval domain, a bound that moves goes straight to 0 or ∞. An unknown that only receives side effects shows what has arrived, and its own equation isn't solved. There is no narrowing, so a bound that was lost this way doesn't come back.</p>
 
   <h2 id="proved">What is proved</h2>
-  <p>The solver is written and verified in AnTT, the proof language of <a href="https://github.com/anthropics/rattle">Rattle</a>. For every system that you can write here, it is proved that the solver terminates, and that each solved unknown is above its right-hand side and has received all its side effects. It isn't proved that the result is the least one.</p>
-  <p>The browser runs JavaScript that a script generates from the checked definitions. That script, the parser and this page are tested and not verified, so the page evaluates every solved equation again before it shows a result.</p>
+  <p>The solver is written in <a href="https://github.com/anthropics/rattle">Rattle</a>, a language close to Rust whose compiler checks proofs. Its contract says that every result it returns is correct: each solved unknown is above its right-hand side, reads solved unknowns only, and has all its side effects accounted for. The solver checks this of each result itself, and that check is what is proved. It isn't proved that the result is the least one.</p>
+  <p>A model of the solver, written in Rattle's proof language AnTT, is also proved to terminate on every system that you can write here. That isn't proved of the Rattle code, which would give up in place of returning a wrong result.</p>
+  <p>Rattle's compiler makes programs for x86-64 Linux only. So the page runs the same source code after the ordinary Rust compiler has turned it into WebAssembly, without the contracts. That step, the parser and this page are tested and not verified. The tests compare the results with those of the model on 3,000 random systems.</p>
 
   <h2 id="publications">Publications</h2>
   <ul class="papers">

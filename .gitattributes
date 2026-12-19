@@ -3,4 +3,4 @@
 *.antt linguist-language=Agda
 
 pixi.lock linguist-language=YAML linguist-generated
-site/solver.js linguist-generated
+tests/extracted.js linguist-generated
