@@ -8,10 +8,12 @@ from std.Nat use suc, zero, ℕ
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- A right-hand side: it can only answer, or query an unknown and continue with the value.
+-- A tree makes the order of the queries explicit, and lets a later query depend on an earlier value.
 pub data Tree (X D : Type 0) : Type 0 where
   answer : D → Tree X D
   query : X → (D → Tree X D) → Tree X D
 
+-- The value of a right-hand side, if the unknowns have the values `σ`.
 abbrev pub val : {X D : Type 0} → Tree X D → (X → D) → D
 val (answer d) σ = d
 val (query y g) σ = val (g (σ y)) σ
@@ -21,6 +23,7 @@ abbrev pub dep : {X D : Type 0} → Tree X D → (X → D) → X → Type 0
 dep (answer d) σ u = ⊥
 dep (query y g) σ u = (y ≡ u) ⊎ dep (g (σ y)) σ u
 
+-- Only the unknowns that a right-hand side queries matter for its value, and for what it queries.
 val_agree : {X D : Type 0} {σ τ : X → D} (t : Tree X D)
   → ((u : X) → dep t σ u → σ u ≡ τ u) → val t σ ≡ val t τ
 val_agree (answer d) h = refl
@@ -35,6 +38,7 @@ dep_agree {τ} (query y g) h u (inr p) =
   inr (dep_agree (g _) (λ v q. h v (inr q)) u
     (subst (λ a. dep (g a) τ u) (sym (h y (inl refl))) p))
 
+-- Goes on with a result, unless the fuel ran out.
 abbrev pub bind : {A B : Type 0} → Option A → (A → Option B) → Option B
 bind none k = none
 bind (some a) k = k a
@@ -51,6 +55,7 @@ mod _ {X D : Type 0} (eqx : Discrete X) (eqd : Discrete D) (bot : D) (T : X → 
   abbrev pub Vars : Type 0
   Vars = X → Bool
 
+  -- `f`, but with the value `a` at `x`.
   unfoldable pub upd : {A : Type 0} → (X → A) → X → A → X → A
   upd f x a y = ite (eqx x y) a (f y)
 
@@ -67,6 +72,7 @@ mod _ {X D : Type 0} (eqx : Discrete X) (eqd : Discrete D) (bot : D) (T : X → 
   eval q (answer d) σ = some (d, σ)
   eval q (query y g) σ = bind (q y σ) (λ r. eval q (g (r.0)) (r.1))
 
+  -- A choice by a flag that has been computed.
   abbrev pub ask : Bool → Option (D × Env) → Option (D × Env) → Option (D × Env)
   ask true here there = here
   ask false here there = there
@@ -76,6 +82,7 @@ mod _ {X D : Type 0} (eqx : Discrete X) (eqd : Discrete D) (bot : D) (T : X → 
   lookup it c y σ = ask (c y) (some (σ y, σ)) (it (upd c y true) y σ)
 
   -- The fuel stands for Isabelle's `solve_dom`: `none` means that it ran out.
+  -- Evaluates `x` until its value no longer changes.
   unfoldable pub iterate : ℕ → Vars → X → Env → Option (D × Env)
   iterate zero c x σ = none
   iterate (suc n) c x σ =
@@ -89,6 +96,7 @@ mod _ {X D : Type 0} (eqx : Discrete X) (eqd : Discrete D) (bot : D) (T : X → 
   abbrev Cov : Vars → Vars → X → Type 0
   Cov s c u = (s u ≡ true) ⊎ (c u ≡ true)
 
+  -- `σ` and `τ` have the same values at all covered unknowns.
   abbrev Agree : Vars → Vars → Env → Env → Type 0
   Agree s c σ τ = (u : X) → Cov s c u → σ u ≡ τ u
 
@@ -100,6 +108,7 @@ mod _ {X D : Type 0} (eqx : Discrete X) (eqd : Discrete D) (bot : D) (T : X → 
   Inv s c σ = (u : X) → s u ≡ true
     → (val (T u) σ ≡ σ u) × ((v : X) → dep (T u) σ v → Cov s c v)
 
+  -- What a call for `y` guarantees: more may be solved than before, and covered values are untouched.
   abbrev Good : Vars → Vars → Env → X → D × Env → Type 0
   Good s c σ y r = (s' : Vars) × Sub s s' × Inv s' c (r.1) × Cov s' c y
     × Agree s c σ (r.1) × (r.1 y ≡ r.0)

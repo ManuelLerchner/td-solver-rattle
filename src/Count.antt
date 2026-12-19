@@ -7,10 +7,12 @@ from std.Option use Option, some
 from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
 from td.Solver use bind
 
+-- `x` is in the list.
 abbrev pub Mem : {X : Type 0} → X → List X → Type 0
 Mem x [] = ⊥
 Mem x (y ∷ ys) = (y ≡ x) ⊎ Mem x ys
 
+-- The sum of `f` over the list.
 pub total : {X : Type 0} → List X → (X → ℕ) → ℕ
 total [] f = zero
 total (x ∷ xs) f = f x + total xs f
@@ -21,6 +23,7 @@ unfolding total
 total_le [] f g h = le_refl zero
 total_le (x ∷ xs) f g h = add-le-add (h x) (total_le xs f g h)
 
+-- If one summand falls and none rises, the sum falls.
 pub total_lt : {X : Type 0} (xs : List X) (f g : X → ℕ) (k : X) → ((x : X) → f x ≤ g x)
   → Mem k xs → f k < g k → total xs f < total xs g
 unfolding total
@@ -36,6 +39,7 @@ pub settle_now : {A : Type 0} (f : ℕ → Option A) (P : A → Type 0) (r : A)
   → ((n : ℕ) → f n ≡ some r) → P r → Settles f P
 settle_now f P r e p = (zero, r, p, λ n _. e n)
 
+-- If a function settles, and what follows settles for each of its results, so does the whole.
 pub settle_bind : {A B : Type 0} (f : ℕ → Option A) (k : ℕ → A → Option B) (P : A → Type 0)
   (Q : B → Type 0) → Settles f P → ((a : A) → P a → Settles (λ n. k n a) Q)
   → Settles (λ n. bind (f n) (k n)) Q

@@ -14,6 +14,8 @@ from td.Count use Mem, Settles, Settles₂, settle_bind, settle_diagonal, settle
 from td.Solver use bind, bind_some
 
 -- Each unknown `x` has its own type of values `D x`. `A` is the type of the answer.
+-- A right-hand side, as a tree of what it does: it queries an unknown and goes on with its value, contributes a
+-- value to an unknown, or answers. So it can decide what to read, and where to contribute, from earlier values.
 pub data Tree (X : Type 0) (D : X → Type 0) (A : Type 0) : Type 0 where
   answer : A → Tree X D A
   query : (y : X) → (D y → Tree X D A) → Tree X D A
@@ -30,6 +32,7 @@ pub record Domain (D : Type 0) : Type 0 where
   pub widen_new : (a b : D) → leq b (widen a b) ≡ true
 
 mod _ {K A : Type 0} (eqk : Discrete K) where
+  -- `f`, but with the value `a` at `k`.
   unfoldable pub upd : (K → A) → K → A → K → A
   upd f k a j = ite (eqk k j) a (f j)
 
@@ -66,6 +69,7 @@ mod _ {K : Type 0} {D : K → Type 0} (eqk : Discrete K) where
       go (yes p) = absurd (ne p)
       go (no q) = refl
 
+-- A choice by a flag that has been computed.
 abbrev pub ask : {A : Type 0} → Bool → A → A → A
 ask true a b = a
 ask false a b = b
@@ -91,6 +95,7 @@ mod _ {X : Type 0} {D : X → Type 0} (eqx : Discrete X) (L : (x : X) → Domain
   abbrev pub LeEnv : Env → Env → Type 0
   LeEnv σ τ = (v : X) → Le v (σ v) (τ v)
 
+  -- The answer of a right-hand side, if the unknowns have the values `σ`.
   abbrev pub val : {A : Type 0} → Tree X D A → Env → A
   val (answer a) σ = a
   val (query y g) σ = val (g (σ y)) σ
@@ -108,6 +113,7 @@ mod _ {X : Type 0} {D : X → Type 0} (eqx : Discrete X) (L : (x : X) → Domain
   Covers (query y g) σ τ = Covers (g (σ y)) σ τ
   Covers (side y d t) σ τ = Le y d (τ y) × Covers t σ τ
 
+  -- `σ` and `τ` agree on all that `t` queries. Then it answers, queries and contributes the same.
   abbrev Same : {A : Type 0} → Tree X D A → Env → Env → Type 0
   Same t σ τ = (v : X) → dep t σ v → σ v ≡ τ v
 
@@ -135,6 +141,8 @@ mod _ {X : Type 0} {D : X → Type 0} (eqx : Discrete X) (L : (x : X) → Domain
   covers_agree σ τ (side y d t) h le (p, q) =
     ((L y).leq_trans d (σ y) (τ y) p (le y), covers_agree σ τ t h le q)
 
+  -- The solver's state: who has read what, which unknowns are stable, and the current values. An unknown is stable
+  -- if it has been evaluated, and nothing that it read has changed since.
   pub record St : Type 0 where
     pub infl : Infl
     pub stabl : Vars
@@ -143,14 +151,18 @@ mod _ {X : Type 0} {D : X → Type 0} (eqx : Discrete X) (L : (x : X) → Domain
   abbrev pub mk : Infl → Vars → Env → St
   mk i s σ = record { infl = i; stabl = s; env = σ }
 
+  -- Takes an unknown whose value is about to rise.
   abbrev pub Destab : Type 0
   Destab = X → Infl → Vars → Option (Infl × Vars)
 
+  -- Destabilizes each unknown of a list, and whatever has read it.
   unfoldable pub destab_iter : Destab → List X → Infl → Vars → Option (Infl × Vars)
   destab_iter ds [] i s = some (i, s)
   destab_iter ds (x ∷ xs) i s =
     bind (ds x i (upd eqx s x false)) (λ r. destab_iter ds xs (r.0) (r.1))
 
+  -- Destabilizes all that has read `v`, directly or not. The list of readers is emptied first, which is why this ends
+  -- even if they form a cycle.
   unfoldable pub destab : ℕ → Destab
   destab zero v i s = none
   destab (suc n) v i s = destab_iter (destab n) (i v) (upd eqx i v []) s
@@ -236,9 +248,11 @@ mod _ {X : Type 0} {D : X → Type 0} (eqx : Discrete X) (L : (x : X) → Domain
     abbrev pub Res : X → Type 0
     Res x = Option (D x × St)
 
+    -- A function that solves an unknown, given the called ones.
     abbrev pub Iter : Type 0
     Iter = Vars → (x : X) → St → Res x
 
+    -- `x` has read `v`.
     abbrev pub note : St → X → X → St
     note st v x = mk (upd eqx (st.infl) v (x ∷ st.infl v)) (st.stabl) (st.env)
 
@@ -246,6 +260,8 @@ mod _ {X : Type 0} {D : X → Type 0} (eqx : Discrete X) (L : (x : X) → Domain
     abbrev pub raised : St → (k : X) → D k → Infl × Vars → St
     raised st k d r = mk (r.0) (r.1) (set eqx (st.env) k ((L k).widen (st.env k) d))
 
+    -- Walks through a right-hand side. `q` answers its queries, and the state goes from one step to the next. A
+    -- contribution that is already covered changes nothing.
     unfoldable pub eval : {A : Type 0} → ((y : X) → St → Res y) → Destab → Tree X D A → St
       → Option (A × St)
     eval q ds (answer a) st = some (a, st)
@@ -255,11 +271,14 @@ mod _ {X : Type 0} {D : X → Type 0} (eqx : Discrete X) (L : (x : X) → Domain
         (bind (ds y (st.infl) (st.stabl)) (λ r. eval q ds t (raised st y d r)))
 
     -- `c` is the set of called unknowns. Each call restores it, so it is an argument, not state.
+    -- `x` asks for `y`. If `y` is called, this is a cycle, and the current value has to do. Otherwise `y` is solved first.
     unfoldable pub ask_for : Iter → Vars → X → (y : X) → St → Res y
     ask_for it c x y st =
       bind (ask (c y) (some (st.env y, st)) (it (upd eqx c y true) y st))
         (λ r. some (r.0, note (r.1) y x))
 
+    -- Evaluates `x` until nothing that it read has changed meanwhile. It counts as stable from the start, and loses that
+    -- if it is destabilized during its own evaluation.
     unfoldable pub repeat : Iter → Destab → ℕ → Iter
     repeat it ds zero c x st = none
     repeat it ds (suc m) c x st =
@@ -267,6 +286,7 @@ mod _ {X : Type 0} {D : X → Type 0} (eqx : Discrete X) (L : (x : X) → Domain
         (λ r. ask (r.1.stabl x) (some r) (repeat it ds m c x (r.1)))
 
     -- `none` means that the fuel ran out.
+    -- Solves `x`: raises its value until that covers the right-hand side. A stable unknown needs no work.
     unfoldable pub iterate : ℕ → Iter
     iterate zero c x st = none
     iterate (suc n) c x st =
@@ -276,6 +296,7 @@ mod _ {X : Type 0} {D : X → Type 0} (eqx : Discrete X) (L : (x : X) → Domain
             (bind (destab n x (r.1.infl) (r.1.stabl)) (λ p.
               iterate n c x (raised (r.1) x (r.0) p)))))
 
+    -- Nothing is read or solved, and every value is the least one.
     abbrev pub start : St
     start = mk (λ _. []) (λ _. false) (λ x. (L x).bot)
 
@@ -285,9 +306,14 @@ mod _ {X : Type 0} {D : X → Type 0} (eqx : Discrete X) (L : (x : X) → Domain
 
     -- Invariant ---------------------------------------------------------------------------------
 
+    -- The proof shows that each function keeps `Inv`. While `x` is being evaluated it is stable but not finished, so its
+    -- equation may not hold yet. That is why `Inv` speaks only of stable unknowns that aren't called.
+    --
+    -- `u` is covered: it is solved, or will be once its call returns.
     abbrev Cov : Vars → Vars → X → Type 0
     Cov s c u = (s u ≡ true) ⊎ (c u ≡ true)
 
+    -- `x` is among the readers of all that `t` queries, so a change will reach it.
     abbrev Recorded : {A : Type 0} → X → Tree X D A → St → Type 0
     Recorded x t st = (v : X) → dep t (st.env) v → Mem x (st.infl v)
 
@@ -296,12 +322,14 @@ mod _ {X : Type 0} {D : X → Type 0} (eqx : Discrete X) (L : (x : X) → Domain
     Fine st τ u = Recorded u (T u) st × Le u (val (T u) (st.env)) (τ u)
       × Covers (T u) (st.env) (st.env)
 
+    -- Whatever has been read is covered.
     abbrev Closed : Vars → St → Type 0
     Closed c st = (v u : X) → Mem u (st.infl v) → Cov (st.stabl) c v
 
     abbrev Ready : Vars → St → Env → Type 0
     Ready c st τ = ((u : X) → st.stabl u ≡ true → ¬ (c u ≡ true) → Fine st τ u) × Closed c st
 
+    -- The invariant.
     abbrev Inv : Vars → St → Type 0
     Inv c st = Ready c st (st.env)
 
@@ -310,6 +338,7 @@ mod _ {X : Type 0} {D : X → Type 0} (eqx : Discrete X) (L : (x : X) → Domain
     Frame c st st' = (x : X) → c x ≡ true → st'.stabl x ≡ true → (st.stabl x ≡ true)
       × ((v : X) → Mem x (st.infl v) → Mem x (st'.infl v) × (st.env v ≡ st'.env v))
 
+    -- What each function guarantees. Values never fall.
     abbrev Step : Vars → St → St → Type 0
     Step c st st' = Inv c st' × Frame c st st' × LeEnv (st.env) (st'.env)
 
@@ -349,6 +378,7 @@ mod _ {X : Type 0} {D : X → Type 0} (eqx : Discrete X) (L : (x : X) → Domain
     raised_at st k d r =
       subst (Le k d) (sym (set_same eqx (st.env) k _)) ((L k).widen_new (st.env k) d)
 
+    -- Raising a value keeps the invariant, since all that has read it is destabilized.
     raise_inv : (c : Vars) (st : St) (k : X) (d : D k) (r : Infl × Vars)
       → Cut (λ u. Mem u (st.infl k)) (st.infl) (st.stabl) r
       → Ready c st ((raised st k d r).env) → Inv c (raised st k d r)
@@ -427,6 +457,7 @@ mod _ {X : Type 0} {D : X → Type 0} (eqx : Discrete X) (L : (x : X) → Domain
     recorded_query x y g st a e m h v (inl p) = subst (λ z. Mem x (st.infl z)) p m
     recorded_query x y g st a e m h v (inr p) = h v (subst (λ z. dep (g z) (st.env) v) (sym e) p)
 
+    -- Each function is correct if the one that it calls is, so `iterate_ok` is an induction on the fuel.
     eval_ok : {A : Type 0} (c : Vars) (x : X) → c x ≡ true
       → (q : (y : X) → St → Res y)
       → ((y : X) (st : St) (r : D y × St) → Inv c st → q y st ≡ some r → QueryOk c x y st r)
@@ -651,6 +682,7 @@ mod _ {X : Type 0} {D : X → Type 0} (eqx : Discrete X) (L : (x : X) → Domain
     PartPostSolution x σ s = (s x ≡ true) × ((u : X) → s u ≡ true
       → ((v : X) → dep (T u) σ v → s v ≡ true) × Le u (val (T u) σ) (σ u) × Covers (T u) σ σ)
 
+    -- Partial correctness: if the solver returns, its result is a partial post-solution.
     pub partial_solution : (n : ℕ) (x : X) (s : Vars) (σ : Env)
       → solve n x ≡ some (s, σ) → PartPostSolution x σ s
     unfolding solve
@@ -670,6 +702,10 @@ mod _ {X : Type 0} {D : X → Type 0} (eqx : Discrete X) (L : (x : X) → Domain
         solid h (inr p) = absurd (false≢true p)
 
     -- Termination -------------------------------------------------------------------------------
+    --
+    -- Two numbers bound the work. `energy` is the sum of the heights of all values, and falls whenever a value
+    -- rises. `free` counts the unknowns that aren't called, and falls with each nested call. An evaluation is
+    -- repeated only if a value rose meanwhile, so the proof goes by induction on the energy, and then on `free`.
 
     -- `R` holds all that solving can reach: only these need to be finite in number.
     abbrev pub Within : {A : Type 0} → List X → Tree X D A → Type 0
@@ -765,6 +801,7 @@ mod _ {X : Type 0} {D : X → Type 0} (eqx : Discrete X) (L : (x : X) → Domain
       abbrev free : Vars → ℕ
       free c = total R (λ v. bit (c v))
 
+      -- Calling an unknown leaves one fewer to call.
       free_lt : (c : Vars) (y : X) → c y ≡ false → Mem y R → free (upd eqx c y true) < free c
       free_lt c y p m = total_lt R (λ v. bit (c' v)) (λ v. bit (c v)) y (λ v. le v (eqx y v)) m
           (subst (λ z. bit z < bit (c y)) (sym (upd_same eqx c y true))
@@ -781,6 +818,7 @@ mod _ {X : Type 0} {D : X → Type 0} (eqx : Discrete X) (L : (x : X) → Domain
           le v (no q) = subst (λ z. bit z ≤ bit (c v)) (sym (upd_other eqx c y true v q))
             (nat_refl (bit (c v)))
 
+      -- A value that rises lowers the sum of all heights.
       raise_lowers : (σ : Env) (k : X) (d : D k) → Mem k R → (L k).leq d (σ k) ≡ false
         → energy (set eqx σ k ((L k).widen (σ k) d)) < energy σ
       raise_lowers σ k d m p =

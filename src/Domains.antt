@@ -13,6 +13,7 @@ pub record Bounded (D : Type 0) : Type 0 where
   pub lowers : (a b : D) → dom.leq b a ≡ false → height (dom.widen a b) < height a
   pub keeps : (a b : D) → dom.leq b a ≡ true → height (dom.widen a b) ≤ height a
 
+-- Proofs of `a && b`, and what follows from one.
 abbrev pub both : (a b : Bool) → a ≡ true → b ≡ true → (a && b) ≡ true
 both true b p q = q
 both false b p q = p
@@ -68,6 +69,7 @@ held = record
                  ; leq_trans = held_trans; widen_old = held_old; widen_new = held_new }
   ; height = held_height; lowers = held_lowers; keeps = held_keeps }
 
+-- Pairs, part by part. A set of facts is a pair of them.
 mod _ {A B : Type 0} (P : Bounded A) (Q : Bounded B) where
   abbrev pub pair_leq : A × B → A × B → Bool
   pair_leq a b = P.dom.leq (a.0) (b.0) && Q.dom.leq (a.1) (b.1)
@@ -232,6 +234,7 @@ abbrev pub choose : {A : Type 0} → Bool → A → A → A
 choose true a b = a
 choose false a b = b
 
+-- The smaller and the larger of two numbers.
 abbrev pub least : ℕ → ℕ → ℕ
 least a b = choose (at_most a b) a b
 
@@ -335,6 +338,7 @@ upper = record
   ; height = upper_height; lowers = upper_lowers; keeps = upper_keeps }
 
 -- `none` is the empty interval.
+-- Both bounds are widened on their own, so an interval can rise only a few times.
 abbrev pub Interval : Type 0
 Interval = Option (ℕ × Option ℕ)
 
@@ -371,11 +375,13 @@ hull (some a) (some b) = some (least (a.0) (b.0), upper_most (a.1) (b.1))
 abbrev pub nonempty : ℕ × Option ℕ → Interval
 nonempty a = choose (upper_leq (some (a.0)) (a.1)) (some a) none
 
+-- What is in both.
 abbrev pub common : Interval → Interval → Interval
 common none b = none
 common (some a) none = none
 common (some a) (some b) = nonempty (most (a.0) (b.0), upper_least (a.1) (b.1))
 
+-- All sums of a number from each.
 abbrev pub plus : Interval → Interval → Interval
 plus none b = none
 plus (some a) none = none

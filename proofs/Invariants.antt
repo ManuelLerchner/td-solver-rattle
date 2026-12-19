@@ -8,7 +8,8 @@ from native.List use drop, length
 from std.Bool use true
 from std.Path use ◌≡◌
 
--- What is left to check decides the result.
+-- `solve` needs no invariant for its search: nothing is claimed about that but safety. These two are for the loops of the
+-- final check. Each says that the check of what is left gives the result of the whole.
 abbrev pub solver-effects_fit {𝓁} : (g : _) → solver-effects_fit-given {𝓁, _} g
 solver-effects_fit g = record {
   loop-effect = λ now.
@@ -16,6 +17,8 @@ solver-effects_fit g = record {
       ≡ effects_fit g.D-Domain.domain g.D-Domain.operation now.solved.now now.values.now now.effects.now;
 }
 
+-- Besides that, `u` has to be the position of the next equation, and the two lists equally long, so that the flag at `u`
+-- belongs to it.
 abbrev pub solver-accepts {𝓁} : (g : _) → solver-accepts-given {𝓁, _} g
 solver-accepts g = record {
   loop-equation = λ now.

@@ -8,6 +8,7 @@ from std.Path use ap, sym, ◌∙◌, ◌≡◌
 from std.Bool use Bool, true
 from td.Side use Domain
 
+-- Every bit of `a` is set in `b`.
 abbrev pub within : ℕ → ℕ → Bool
 within a b = eqb (bit_and a b) a
 
@@ -35,6 +36,7 @@ and_in a b = same (bit_and_comm (bit_and a b) a ∙ sym (bit_and_assoc a a b) �
 pub in_and : (a b : ℕ) → within (bit_and a b) b ≡ true
 in_and a b = same (bit_and_assoc a b b ∙ ap (bit_and a) (bit_and_self b))
 
+-- Facts that may hold: no facts at first, and a widening is a union.
 abbrev pub may : Domain May
 may = record
   { bot = record { field-0 = 0 }; leq = λ a b. within (a.field-0) (b.field-0)
@@ -43,6 +45,7 @@ may = record
   ; leq_trans = λ a b c. within_trans (a.field-0) (b.field-0) (c.field-0)
   ; widen_old = λ a b. in_or (a.field-0) (b.field-0); widen_new = λ a b. or_in (a.field-0) (b.field-0) }
 
+-- Facts that surely hold: all at first, and a widening is an intersection. So the order is turned round.
 abbrev pub must : Domain Must
 must = record
   { bot = record { field-0 = 2 ^ 64 - 1 }; leq = λ a b. within (b.field-0) (a.field-0)
@@ -51,6 +54,7 @@ must = record
   ; leq_trans = λ a b c p q. within_trans (c.field-0) (b.field-0) (a.field-0) q p
   ; widen_old = λ a b. and_in (a.field-0) (b.field-0); widen_new = λ a b. in_and (a.field-0) (b.field-0) }
 
+-- `2 ^ 64 - 1 - b` is the complement of `b`.
 abbrev pub set_op : SetOp → ℕ → ℕ → ℕ
 set_op Union a b = bit_or a b
 set_op Intersection a b = bit_and a b

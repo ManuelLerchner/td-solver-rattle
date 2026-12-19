@@ -21,6 +21,7 @@ mod _ {X : Type 0} {D : X → Type 0} where
     pub tell_ends : (s s' : S) (y : X) (d : D y) → act s ≡ tell y d s' → left s' < left s
 
   mod _ {S A : Type 0} (M : Machine S A) where
+    -- The trees of all states with fewer steps left.
     abbrev Rest : S → Type 0
     Rest s = (s' : S) → M.left s' < M.left s → Tree X D A
 
@@ -44,6 +45,7 @@ mod _ {X : Type 0} {D : X → Type 0} where
     node_ext s (ask y s') e f g h = ap (query y) (fun_ext (λ d. h (M.resume s' y d) (M.ask_ends s s' y e d)))
     node_ext s (tell y d s') e f g h = ap (side y d) (h s' (M.tell_ends s s' y d e))
 
+    -- The bound doesn't matter for the tree.
     within_any : (n m : ℕ) (s : S) (l : M.left s < n) (k : M.left s < m) → within n s l ≡ within m s k
     unfolding within
     within_any zero m s l k = absurd (not-suc-le-zero l)

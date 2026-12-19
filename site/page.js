@@ -1,3 +1,4 @@
+// The page: it solves the system in the text box after each edit, and shows the result or the first mistake.
 "use strict";
 const element = (id) => document.getElementById(id);
 const box = element("system"), lines = element("lines"), status = element("status"), rows = element("result").tBodies[0];
@@ -15,6 +16,7 @@ function tell(text, isMistake) {
   status.className = isMistake ? "mistake" : "";
 }
 
+// Numbers the lines beside the text box, and marks the one with the mistake.
 function number(mistake) {
   lines.replaceChildren(...box.value.split("\n").map((_, i) => {
     const line = document.createElement("span");

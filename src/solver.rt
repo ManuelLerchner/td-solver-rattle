@@ -1,7 +1,22 @@
 //! The side-effecting top-down solver. The search follows `Side.antt` function by function, with tables in
 //! place of functions and one state that is changed in place. `solve` then checks what it found, as in
 //! `Check.antt`, so its correctness doesn't rest on the search.
+//!
+//! The search starts at one unknown and solves another only when its value is needed. For example, take
+//! `x0 ⊒ x1 + 2` and `x1 ⊒ 1`, where solving `x1` also contributes 40 to `x0`:
+//!
+//! 1. Solving `x0` asks for `x1`, so `x1` is solved first.
+//! 2. That publishes 40 to `x0`, and then finds that `x1` is 1. `x0` is recorded as a reader of `x1`.
+//! 3. The right-hand side of `x0` is now 3, which `x0` has to cover as well as 40. Its interval becomes `[0, 40]`,
+//!    since widening drops an unstable lower bound to 0.
+//! 4. `x0` hasn't read itself, so nothing that it read has changed. It is still stable, and the search is over.
+//!
+//! When a value rises, all that has read it is evaluated again when it is next needed. The `fuel` limits the
+//! depth of the recursion and the rounds of each loop. It is there so that every function follows its model, which
+//! has to be total. `solve` may return `None`, but the contract says that what it does return is correct.
 
+/// The values that an analysis computes with, such as intervals. `leq(a, b)` says that `b` allows everything
+/// that `a` does, so a larger value is less precise.
 pub trait Domain: Copy {
     type Op: Copy;
 
@@ -9,17 +24,21 @@ pub trait Domain: Copy {
     ghost domain: { specs.Domain Self };
     ghost operation: { Self-Op → Self → Self → Self };
 
+    /// The least value, which every unknown starts with.
     fn bot() -> Self
         ensures { result ≡ domain.bot };
+    /// Whether `self` is below `other`.
     fn leq(self, other: Self) -> bool
         ensures { result ≡ domain.leq self other };
     /// Is above both. Chains of strict widenings have to be finite, or the solver runs out of fuel.
     fn widen(self, new: Self) -> Self
         ensures { result ≡ domain.widen self new };
+    /// What an operation in an equation computes. It need not be monotone.
     fn apply(op: Self::Op, left: Self, right: Self) -> Self
         ensures { result ≡ operation op left right };
 }
 
+/// An expression in an equation. Unknowns are numbered by their position in the list of equations.
 #[derive(Drop)]
 #[total]
 pub enum Expr<D, Op> {
@@ -36,6 +55,8 @@ pub struct Effect<D, Op> {
     pub value: Expr<D, Op>,
 }
 
+/// The constraints that one unknown `x` brings: `x ⊒ rhs`, and `to ⊒ value` for each effect. The effects only
+/// count if `x` is solved. An unknown that only receives contributions has the least value as its `rhs`.
 #[derive(Drop)]
 #[total]
 pub struct Equation<D, Op> {
@@ -43,6 +64,8 @@ pub struct Equation<D, Op> {
     pub rhs: Expr<D, Op>,
 }
 
+/// The result. `values[x]` means something only where `solved[x]` is true. The rest wasn't needed for the goal,
+/// or has received contributions without being solved itself.
 #[derive(Drop)]
 pub struct Solution<D> {
     pub solved: Vec<bool>,
@@ -77,6 +100,7 @@ struct Solver<'a, D: Domain> {
 }
 
 impl<'a, D: Domain> Solver<'a, D> {
+    /// Nothing is solved, and every value is the least one.
     fn new(equations: &'a [Equation<D, D::Op>]) -> Solver<'a, D> {
         let mut solver = Solver {
             equations,
@@ -94,15 +118,18 @@ impl<'a, D: Domain> Solver<'a, D> {
         solver
     }
 
+    /// The current value of `x`, which is only ever raised.
     fn value(&self, x: u32) -> D {
         at(&self.values, D::bot(), x)
     }
 
+    /// Empties the list of those that read `x`, and returns it.
     fn take_readers(&mut self, x: u32) -> Vec<u32> {
         let x = x as usize;
         if x < self.readers.len() { std::mem::replace(&mut self.readers[x], Vec::new()) } else { Vec::new() }
     }
 
+    /// `reader` has used the value of `x`, so it is out of date once that changes.
     fn add_reader(&mut self, x: u32, reader: u32) {
         let x = x as usize;
         if x < self.readers.len() {
@@ -115,6 +142,8 @@ impl<'a, D: Domain> Solver<'a, D> {
         if fuel == 0 {
             return false;
         }
+        // The list is emptied before the recursion, so a cycle of readers ends. Whoever is evaluated again
+        // records anew what it reads then, which may be less than before.
         let mut readers = self.take_readers(x);
         while let Some(reader) = readers.pop() {
             put(&mut self.stable, reader, false);
@@ -125,6 +154,8 @@ impl<'a, D: Domain> Solver<'a, D> {
         true
     }
 
+    /// Raises `x` so that it covers `value` too. The old value is kept under the new one, so a contribution
+    /// survives when `x` itself is evaluated again. That is why side effects may go to any unknown.
     fn raise(&mut self, fuel: u32, x: u32, value: D) -> bool {
         if !self.destab(fuel, x) {
             return false;
@@ -134,6 +165,9 @@ impl<'a, D: Domain> Solver<'a, D> {
         true
     }
 
+    /// The value of `x` for `reader`, which is solved first. If `x` is already being solved further up the
+    /// stack, this is a cycle, and its current value has to do. Should that rise later, `reader` is
+    /// destabilized.
     fn ask_for(&mut self, fuel: u32, reader: u32, x: u32) -> Option<D> {
         let value = if at(&self.called, false, x) {
             self.value(x)
@@ -147,6 +181,7 @@ impl<'a, D: Domain> Solver<'a, D> {
         Some(value)
     }
 
+    /// The value of an expression. It solves each unknown on the way, so it may change the state.
     fn eval(&mut self, fuel: u32, reader: u32, expr: &Expr<D, D::Op>) -> Option<D> {
         match expr {
             Expr::Lit(value) => Some(*value),
@@ -159,6 +194,8 @@ impl<'a, D: Domain> Solver<'a, D> {
         }
     }
 
+    /// Evaluates the equation of `x`: first its effects, which are published at once, and then its right-hand
+    /// side, whose value the caller has to deal with. An unknown without an equation ends the search.
     fn eval_equation(&mut self, fuel: u32, x: u32) -> Option<D> {
         let equations = self.equations;
         if x as usize >= equations.len() {
@@ -167,6 +204,7 @@ impl<'a, D: Domain> Solver<'a, D> {
         let equation = &equations[x as usize];
         for effect in &equation.effects {
             let value = self.eval(fuel, x, &effect.value)?;
+            // A contribution that is covered already changes nothing, so nobody has to be destabilized.
             if !value.leq(self.value(effect.to)) && !self.raise(fuel, effect.to, value) {
                 return None;
             }
@@ -179,6 +217,8 @@ impl<'a, D: Domain> Solver<'a, D> {
         let mut rounds = fuel;
         while rounds > 0 {
             rounds -= 1;
+            // `x` counts as stable from the start. If something that it reads is raised during the evaluation, or
+            // after it, `destab` finds it among the readers and takes that back.
             put(&mut self.stable, x, true);
             let value = self.eval_equation(fuel, x)?;
             if at(&self.stable, false, x) {
@@ -188,6 +228,9 @@ impl<'a, D: Domain> Solver<'a, D> {
         None
     }
 
+    /// Solves `x`, and returns its value. `repeat` deals with changes to what `x` reads, and this with changes
+    /// to the value of `x` itself: it is raised until it covers the right-hand side. Widening makes that
+    /// finite.
     fn iterate(&mut self, fuel: u32, x: u32) -> Option<D> {
         if fuel == 0 {
             return None;
@@ -206,6 +249,8 @@ impl<'a, D: Domain> Solver<'a, D> {
     }
 }
 
+/// Runs the solver on `goal`, and throws away all but the result. The goal counts as called, so that a cycle back
+/// to it reads its current value.
 fn search<D: Domain>(equations: &[Equation<D, D::Op>], goal: u32, fuel: u32) -> Option<Solution<D>> {
     let mut solver = Solver::new(equations);
     put(&mut solver.called, goal, true);
@@ -216,6 +261,7 @@ fn search<D: Domain>(equations: &[Equation<D, D::Op>], goal: u32, fuel: u32) -> 
 
 // The check, with the names of `Check.antt`.
 
+/// Whether the expression reads solved unknowns only. The values of others prove nothing.
 fn only_solved<D: Domain>(solved: &[bool], expr: &Expr<D, D::Op>) -> bool
     ensures { result ≡ specs.only_solved D-Domain.domain D-Domain.operation solved.now expr.now }
 {
@@ -226,6 +272,7 @@ fn only_solved<D: Domain>(solved: &[bool], expr: &Expr<D, D::Op>) -> bool
     }
 }
 
+/// The value of the expression under the final values. Unlike `Solver::eval`, it changes nothing.
 fn den<D: Domain>(values: &[D], expr: &Expr<D, D::Op>) -> D
     ensures { result ≡ specs.den D-Domain.domain D-Domain.operation values.now expr.now }
 {
@@ -236,12 +283,15 @@ fn den<D: Domain>(values: &[D], expr: &Expr<D, D::Op>) -> D
     }
 }
 
+/// `expr ⊑ bound`, computed from solved unknowns.
 fn fits<D: Domain>(solved: &[bool], values: &[D], expr: &Expr<D, D::Op>, bound: D) -> bool
     ensures { result ≡ specs.fits D-Domain.domain D-Domain.operation solved.now values.now expr.now bound }
 {
     only_solved(solved, expr) && den(values, expr).leq(bound)
 }
 
+/// Whether every contribution has arrived. The receiving unknown need not be solved, since it is above the
+/// contribution either way.
 fn effects_fit<D: Domain>(solved: &[bool], values: &[D], effects: &[Effect<D, D::Op>]) -> bool
     ensures { result ≡ specs.effects_fit D-Domain.domain D-Domain.operation solved.now values.now effects.now }
 {
@@ -253,6 +303,8 @@ fn effects_fit<D: Domain>(solved: &[bool], values: &[D], effects: &[Effect<D, D:
     true
 }
 
+/// Whether the goal is solved, and the equation of every solved unknown holds. This looks at each equation once, and
+/// knows nothing of how the values were found.
 fn accepts<D: Domain>(equations: &[Equation<D, D::Op>], goal: u32, solved: &[bool], values: &[D]) -> bool
     ensures { result ≡ true → specs.Correct D-Domain.domain D-Domain.operation equations.now goal solved.now values.now }
 {
@@ -269,6 +321,7 @@ fn accepts<D: Domain>(equations: &[Equation<D, D::Op>], goal: u32, solved: &[boo
                 return false;
             }
         }
+        // Keeps the addition below from overflowing. No list of equations gets this long in practice.
         if u == u32::MAX {
             return false;
         }
@@ -283,5 +336,6 @@ pub fn solve<D: Domain>(equations: &[Equation<D, D::Op>], goal: u32, fuel: u32) 
     ensures { (found : _) → result ≡ Some found → specs.Correct D-Domain.domain D-Domain.operation equations.now goal found.solved found.values }
 {
     let found = search(equations, goal, fuel)?;
+    // A wrong result would be a bug in the search. It is refused here, and the contract holds regardless.
     if accepts(equations, goal, &found.solved, &found.values) { Some(found) } else { None }
 }

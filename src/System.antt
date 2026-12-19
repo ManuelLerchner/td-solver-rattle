@@ -12,6 +12,7 @@ from td.Count use Mem
 from td.Side use Covers, Domain, Tree, Vars, Within, answer, dep, partial_solution, query, side, solve, total_correctness, val
 
 mod _ {D : Type 0} (L : Domain D) where
+  -- `app` takes the operation itself, which need not be monotone.
   pub data Expr : Type 0 where
     lit : D → Expr
     var : ℕ → Expr
@@ -42,21 +43,25 @@ mod _ {D : Type 0} (L : Domain D) where
   abbrev Rhs : Type 0
   Rhs = Tree ℕ (λ _. D) D
 
+  -- The tree that evaluates an expression from left to right, and passes the value on to `k`.
   abbrev pub build : Expr → (D → Rhs) → Rhs
   build (lit d) k = k d
   build (var x) k = query x k
   build (app f a b) k = build a (λ x. build b (λ y. k (f x y)))
 
+  -- The tree that makes each contribution in turn, and goes on with `t`.
   abbrev pub publish : List (ℕ × Expr) → Rhs → Rhs
   publish [] t = t
   publish (s ∷ ss) t = build (s.1) (λ d. side (s.0) d (publish ss t))
 
+  -- The right-hand side that the solver runs: the contributions come first.
   abbrev pub tree : Equation → Rhs
   tree q = publish (q.sides) (build (q.rhs) answer)
 
   abbrev pub doms : ℕ → Domain D
   doms _ = L
 
+  -- Solves the unknown `x` with fuel `n`. The result says which unknowns are solved, and all values.
   abbrev pub run : List Equation → ℕ → ℕ → Option ((ℕ → Bool) × (ℕ → D))
   run qs n x = solve ℕ_discrete doms (λ u. tree (equation qs u)) n x
 
@@ -69,6 +74,7 @@ mod _ {D : Type 0} (L : Domain D) where
   abbrev Dep : Rhs → (ℕ → D) → ℕ → Type 0
   Dep t σ v = dep ℕ_discrete doms t σ v
 
+  -- The next four say that a tree means what its expression says: its value, contributions and queries.
   build_val : (e : Expr) (k : D → Rhs) (σ : ℕ → D) → V (build e k) σ ≡ V (k (den e σ)) σ
   build_val (lit d) k σ = refl
   build_val (var x) k σ = refl
@@ -170,6 +176,8 @@ mod _ {D : Type 0} (L : Domain D) where
     build_within R (c.1) (λ d. side (c.0) d (publish cs t)) (i.1)
       (λ d. (i.0, publish_within R cs t (i.2) w))
 
+  -- There is a fuel from which on the solver always gives the same result. `R` has to be closed: an equation in it
+  -- mentions only unknowns in it. Every strict widening has to lower the height, so a value rises finitely often.
   pub terminates : (height : D → ℕ)
     → ((a b : D) → L.leq b a ≡ false → height (L.widen a b) < height a)
     → (qs : List Equation) (R : List ℕ)
