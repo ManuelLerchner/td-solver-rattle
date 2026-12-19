@@ -1,0 +1,240 @@
+-- The side-effecting solver at work: the lock-set analysis of Example_side.thy, and a recursive
+-- function whose callers publish directly into its entry, a local unknown.
+
+from std.Bool use Bool, false, not, true, false≢true, ◌&&◌
+from std.HLevel use Discrete
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Nat use add-le-add, add-lt-add_of_le_of_lt, add-lt-add_of_lt_of_le, le_of_lt, le_refl, suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.Option use Option, map, some
+from std.Path use refl, sym, ◌≡◌
+from td.Count use Mem
+from td.Side use Domain, Env, PartPostSolution, Tree, Vars, Within, answer, ask_for, destab, destab_iter, eval, iterate, query, repeat, set, side, solve, total_correctness, upd
+
+-- A domain where every strict widening lowers a height.
+record Bounded (D : Type 0) : Type 0 where
+  dom : Domain D
+  height : D → ℕ
+  lowers : (a b : D) → dom.leq b a ≡ false → height (dom.widen a b) < height a
+  keeps : (a b : D) → dom.leq b a ≡ true → height (dom.widen a b) ≤ height a
+
+abbrev both : (a b : Bool) → a ≡ true → b ≡ true → (a && b) ≡ true
+both true b p q = q
+both false b p q = p
+
+abbrev left : (a b : Bool) → (a && b) ≡ true → a ≡ true
+left true b p = refl
+left false b p = p
+
+abbrev right : (a b : Bool) → (a && b) ≡ true → b ≡ true
+right true b p = p
+right false b p = absurd (false≢true p)
+
+-- A lock that is surely held: iteration starts at `true`, one path without the lock gives `false`.
+abbrev held_leq : Bool → Bool → Bool
+held_leq true b = true
+held_leq false b = not b
+
+abbrev held_height : Bool → ℕ
+held_height true = suc zero
+held_height false = zero
+
+abbrev held_trans : (a b c : Bool) → held_leq a b ≡ true → held_leq b c ≡ true → held_leq a c ≡ true
+held_trans true b c p q = refl
+held_trans false true c p q = absurd (false≢true p)
+held_trans false false c p q = q
+
+abbrev held_refl : (a : Bool) → held_leq a a ≡ true
+held_refl true = refl
+held_refl false = refl
+
+abbrev held_old : (a b : Bool) → held_leq a (a && b) ≡ true
+held_old true b = refl
+held_old false b = refl
+
+abbrev held_new : (a b : Bool) → held_leq b (a && b) ≡ true
+held_new a true = refl
+held_new true false = refl
+held_new false false = refl
+
+held_lowers : (a b : Bool) → held_leq b a ≡ false → held_height (a && b) < held_height a
+held_lowers a true p = absurd (false≢true (sym p))
+held_lowers true false p = le_refl (suc zero)
+held_lowers false false p = absurd (false≢true (sym p))
+
+held_keeps : (a b : Bool) → held_leq b a ≡ true → held_height (a && b) ≤ held_height a
+held_keeps true true p = le_refl (suc zero)
+held_keeps true false p = absurd (false≢true p)
+held_keeps false b p = le_refl zero
+
+abbrev held : Bounded Bool
+held = record
+  { dom = record { bot = true; leq = held_leq; widen = λ a b. a && b; leq_refl = held_refl
+                 ; leq_trans = held_trans; widen_old = held_old; widen_new = held_new }
+  ; height = held_height; lowers = held_lowers; keeps = held_keeps }
+
+mod _ {A B : Type 0} (P : Bounded A) (Q : Bounded B) where
+  abbrev pair_leq : A × B → A × B → Bool
+  pair_leq a b = P.dom.leq (a.0) (b.0) && Q.dom.leq (a.1) (b.1)
+
+  abbrev pair_widen : A × B → A × B → A × B
+  pair_widen a b = (P.dom.widen (a.0) (b.0), Q.dom.widen (a.1) (b.1))
+
+  abbrev pair_height : A × B → ℕ
+  pair_height a = P.height (a.0) + Q.height (a.1)
+
+  pair_lowers : (a b : A × B) → pair_leq b a ≡ false → pair_height (pair_widen a b) < pair_height a
+  pair_lowers a b = go (P.dom.leq (b.0) (a.0)) refl (Q.dom.leq (b.1) (a.1)) refl
+    where
+      at_most : (k : Bool) → Q.dom.leq (b.1) (a.1) ≡ k
+        → Q.height (Q.dom.widen (a.1) (b.1)) ≤ Q.height (a.1)
+      at_most true q = Q.keeps (a.1) (b.1) q
+      at_most false q = le_of_lt (Q.lowers (a.1) (b.1) q)
+      go : (i : Bool) → P.dom.leq (b.0) (a.0) ≡ i → (j : Bool) → Q.dom.leq (b.1) (a.1) ≡ j
+        → (i && j) ≡ false → pair_height (pair_widen a b) < pair_height a
+      go false p j q e = add-lt-add_of_lt_of_le (P.lowers (a.0) (b.0) p) (at_most j q)
+      go true p false q e = add-lt-add_of_le_of_lt (P.keeps (a.0) (b.0) p) (Q.lowers (a.1) (b.1) q)
+      go true p true q e = absurd (false≢true (sym e))
+
+  pair_keeps : (a b : A × B) → pair_leq b a ≡ true → pair_height (pair_widen a b) ≤ pair_height a
+  pair_keeps a b p = add-le-add (P.keeps (a.0) (b.0) (left _ _ p))
+    (Q.keeps (a.1) (b.1) (right (P.dom.leq (b.0) (a.0)) _ p))
+
+  abbrev pair_dom : Domain (A × B)
+  pair_dom = record
+    { bot = (P.dom.bot, Q.dom.bot); leq = pair_leq; widen = pair_widen
+    ; leq_refl = λ a. both _ _ (P.dom.leq_refl (a.0)) (Q.dom.leq_refl (a.1))
+    ; leq_trans = λ a b c p q. both _ _
+        (P.dom.leq_trans (a.0) (b.0) (c.0) (left _ _ p) (left _ _ q))
+        (Q.dom.leq_trans (a.1) (b.1) (c.1)
+          (right (P.dom.leq (a.0) (b.0)) _ p) (right (P.dom.leq (b.0) (c.0)) _ q))
+    ; widen_old = λ a b. both _ _ (P.dom.widen_old (a.0) (b.0)) (Q.dom.widen_old (a.1) (b.1))
+    ; widen_new = λ a b. both _ _ (P.dom.widen_new (a.0) (b.0)) (Q.dom.widen_new (a.1) (b.1)) }
+
+-- `(a held?, b held?)`
+abbrev Locks : Type 0
+Locks = Bool × Bool
+
+abbrev locks : Domain Locks
+locks = pair_dom held held
+
+abbrev locks_bounded : Bounded Locks
+locks_bounded = record
+  { dom = locks; height = pair_height held held; lowers = pair_lowers held held
+  ; keeps = pair_keeps held held }
+
+-- The lock-set analysis. `lock_g` holds the locks held at every access to the variable `g`.
+
+data Node : Type 0 where
+  u2 : Node
+  u3 : Node
+  u4 : Node
+  u5 : Node
+  u6 : Node
+  u7 : Node
+  u8 : Node
+  u11 : Node
+  u12 : Node
+  u13 : Node
+  u14 : Node
+  u15 : Node
+  u16 : Node
+  lock_g : Node
+
+abbrev node_discrete : Discrete Node
+node_discrete = hlevel
+
+abbrev Rhs : Type 0
+Rhs = Tree Node (λ _. Locks) Locks
+
+abbrev program : Node → Rhs
+program u2 = answer (false, false)
+program u3 = query u2 (λ d. query u7 (λ e. answer (pair_widen held held d (false, e.1))))
+program u4 = query u3 (λ d. answer d)
+program u5 = query u4 (λ d. query u16 (λ _. answer d))
+program u6 = query u5 (λ d. answer (true, d.1))
+program u7 = query u6 (λ d. side lock_g d (answer d))
+program u8 = query u7 (λ d. answer (false, d.1))
+program u11 = answer (false, false)
+program u12 = query u11 (λ d. answer (true, d.1))
+program u13 = query u12 (λ d. answer (d.0, true))
+program u14 = query u13 (λ d. side lock_g d (answer d))
+program u15 = query u14 (λ d. answer (false, d.1))
+program u16 = query u15 (λ d. answer (d.0, false))
+program lock_g = answer (true, true)
+
+-- Every access to `g` holds the lock `a`, so there is no race. Columns: lock_g, u7, u8, u14, u16.
+lock_set_result : Option (Locks × Locks × Locks × Locks × Locks)
+lock_set_result = map (λ r. (r.1 lock_g, r.1 u7, r.1 u8, r.1 u14, r.1 u16))
+  (solve node_discrete (λ _. locks) program 20 u8)
+
+lock_set : lock_set_result
+  ≡ some ((true, false), (true, false), (false, false), (true, true), (false, false))
+unfolding lock_set_result solve iterate repeat ask_for eval destab destab_iter upd set
+lock_set = refl
+
+-- void f() { if (*) { unlock(b); f(); } }    main: lock(a); lock(b); f(); ... lock(a); f();
+-- Both calls are in one right-hand side. `entry` is a local unknown that only receives.
+
+data Point : Type 0 where
+  main : Point
+  entry : Point
+  exit : Point
+  reached : Point
+
+abbrev point_discrete : Discrete Point
+point_discrete = hlevel
+
+-- `reached` has a value type of its own: how far the call of `f` is ruled out.
+abbrev Value : Point → Type 0
+Value main = Locks
+Value entry = Locks
+Value exit = Locks
+Value reached = Bool
+
+abbrev value_bounded : (p : Point) → Bounded (Value p)
+value_bounded main = locks_bounded
+value_bounded entry = locks_bounded
+value_bounded exit = locks_bounded
+value_bounded reached = held
+
+abbrev calls : (p : Point) → Tree Point Value (Value p)
+calls main = side entry (true, true) (side entry (true, false) (query exit (λ d. answer d)))
+calls entry = answer (true, true)
+calls exit = query entry (λ d. side reached false (side entry (d.0, false) (answer d)))
+calls reached = answer true
+
+abbrev value_domain : (p : Point) → Domain (Value p)
+value_domain p = (value_bounded p).dom
+
+-- Columns: main, entry, exit, reached.
+calls_result : Option (Locks × Locks × Locks × Bool)
+calls_result = map (λ r. (r.1 main, r.1 entry, r.1 exit, r.1 reached))
+  (solve point_discrete value_domain calls 10 main)
+
+recursive_calls : calls_result ≡ some ((true, false), (true, false), (true, false), false)
+unfolding calls_result solve iterate repeat ask_for eval destab destab_iter upd set
+recursive_calls = refl
+
+abbrev points : List Point
+points = main ∷ entry ∷ exit ∷ reached ∷ []
+
+every_point : (p : Point) → Mem p points
+every_point main = inl refl
+every_point entry = inr (inl refl)
+every_point exit = inr (inr (inl refl))
+every_point reached = inr (inr (inr (inl refl)))
+
+calls_within : (p : Point) → Mem p points → Within point_discrete value_domain calls points (calls p)
+calls_within main _ = (every_point entry, (every_point entry, (every_point exit, λ _. tt)))
+calls_within entry _ = tt
+calls_within exit _ = (every_point entry, λ _. (every_point reached, (every_point entry, tt)))
+calls_within reached _ = tt
+
+-- All assumptions of the theorem hold here: the solver terminates with a post-solution.
+calls_correct : (p : Point) → (n : ℕ) × (s : Vars point_discrete value_domain)
+  × (σ : Env point_discrete value_domain)
+  × ((m : ℕ) → n ≤ m → solve point_discrete value_domain calls m p ≡ some (s, σ))
+  × PartPostSolution point_discrete value_domain calls p σ s
+calls_correct p = total_correctness point_discrete value_domain calls points
+  (λ q. (value_bounded q).height) (λ q. (value_bounded q).lowers) calls_within p (every_point p)
