@@ -1,0 +1,99 @@
+-- A check of a result, whatever found it. The solver in rattle/ runs this on its own answer, with lists
+-- for the two tables.
+
+from std.Bool use Bool, false, not, true, false≢true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Nat use suc, zero, ℕ
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+from td.Domains use left, right
+from td.Side use Domain
+from td.System use Arrived, Correct, Equation, Expr, Holds, Reads, app, den, equation, lit, var
+
+abbrev pub at : {A : Type 0} → List A → A → ℕ → A
+at [] none n = none
+at (x ∷ xs) none zero = x
+at (x ∷ xs) none (suc n) = at xs none n
+
+mod _ {D : Type 0} (L : Domain D) where
+  abbrev pub only_solved : (ℕ → Bool) → Expr L → Bool
+  only_solved s (lit d) = true
+  only_solved s (var x) = s x
+  only_solved s (app f a b) = only_solved s a && only_solved s b
+
+  -- `e` reads only solved unknowns, and is below `d`.
+  abbrev pub fits : (ℕ → Bool) → (ℕ → D) → Expr L → D → Bool
+  fits s σ e d = only_solved s e && L.leq (den L e σ) d
+
+  abbrev pub effects_fit : (ℕ → Bool) → (ℕ → D) → List (ℕ × Expr L) → Bool
+  effects_fit s σ [] = true
+  effects_fit s σ (c ∷ cs) = fits s σ (c.1) (σ (c.0)) && effects_fit s σ cs
+
+  -- The equations from position `u` on, with whether each is solved. The lists have to be equally long.
+  abbrev pub all_fit : (ℕ → Bool) → (ℕ → D) → ℕ → List (Equation L) → List Bool → Bool
+  all_fit s σ u [] [] = true
+  all_fit s σ u [] (b ∷ bs) = false
+  all_fit s σ u (q ∷ qs) [] = false
+  all_fit s σ u (q ∷ qs) (b ∷ bs) =
+    (not b || (fits s σ (q.rhs) (σ u) && effects_fit s σ (q.sides))) && all_fit s σ (suc u) qs bs
+
+  abbrev pub accepts : List (Equation L) → ℕ → List Bool → List D → Bool
+  accepts qs x solved values =
+    at solved false x && all_fit (at solved false) (at values (L.bot)) zero qs solved
+
+  reads_solved : (s : ℕ → Bool) (e : Expr L) → only_solved s e ≡ true
+    → (v : ℕ) → Reads L e v → s v ≡ true
+  reads_solved s (lit d) p v r = absurd r
+  reads_solved s (var x) p v r = subst (λ u. s u ≡ true) r p
+  reads_solved s (app f a b) p v (inl r) = reads_solved s a (left _ _ p) v r
+  reads_solved s (app f a b) p v (inr r) = reads_solved s b (right (only_solved s a) _ p) v r
+
+  arrived : (s : ℕ → Bool) (σ : ℕ → D) (cs : List (ℕ × Expr L)) → effects_fit s σ cs ≡ true
+    → Arrived L cs σ s
+  arrived s σ [] p = tt
+  arrived s σ (c ∷ cs) p =
+    let q = left (fits s σ (c.1) (σ (c.0))) _ p in
+    ( right (only_solved s (c.1)) _ q, reads_solved s (c.1) (left _ _ q)
+    , arrived s σ cs (right (fits s σ (c.1) (σ (c.0))) _ p) )
+
+  -- Position `n` after `u`.
+  abbrev after : ℕ → ℕ → ℕ
+  after u zero = u
+  after u (suc n) = after (suc u) n
+
+  after_suc : (u n : ℕ) → after (suc u) n ≡ suc (after u n)
+  after_suc u zero = refl
+  after_suc u (suc n) = after_suc (suc u) n
+
+  after_zero : (n : ℕ) → after zero n ≡ n
+  after_zero zero = refl
+  after_zero (suc n) = after_suc zero n ∙ ap suc (after_zero n)
+
+  holds : (s : ℕ → Bool) (σ : ℕ → D) (u : ℕ) (q : Equation L) (b : Bool) → b ≡ true
+    → (not b || (fits s σ (q.rhs) (σ u) && effects_fit s σ (q.sides))) ≡ true → Holds L q u σ s
+  holds s σ u q false e p = absurd (false≢true e)
+  holds s σ u q true e p =
+    let f = left (fits s σ (q.rhs) (σ u)) _ p in
+    ( right (only_solved s (q.rhs)) _ f, reads_solved s (q.rhs) (left _ _ f)
+    , arrived s σ (q.sides) (right (fits s σ (q.rhs) (σ u)) _ p) )
+
+  each_holds : (s : ℕ → Bool) (σ : ℕ → D) (u : ℕ) (qs : List (Equation L)) (bs : List Bool)
+    → all_fit s σ u qs bs ≡ true → (n : ℕ) → at bs false n ≡ true
+    → Holds L (equation L qs n) (after u n) σ s
+  each_holds s σ u qs [] p n e = absurd (false≢true e)
+  each_holds s σ u [] (b ∷ bs) p n e = absurd (false≢true p)
+  each_holds s σ u (q ∷ qs) (b ∷ bs) p zero e = holds s σ u q b e (left _ _ p)
+  each_holds s σ u (q ∷ qs) (b ∷ bs) p (suc n) e =
+    each_holds s σ (suc u) qs bs
+      (right (not b || (fits s σ (q.rhs) (σ u) && effects_fit s σ (q.sides))) _ p) n e
+
+  -- Whatever the check accepts is correct.
+  pub accepted : (qs : List (Equation L)) (x : ℕ) (solved : List Bool) (values : List D)
+    → accepts qs x solved values ≡ true
+    → Correct L qs x (at solved false) (at values (L.bot))
+  accepted qs x solved values p =
+    let s : ℕ → Bool = at solved false in
+    let σ : ℕ → D = at values (L.bot) in
+    ( left _ _ p
+    , λ u e. subst (λ v. Holds L (equation L qs u) v σ s) (after_zero u)
+        (each_holds s σ zero qs solved (right (s x) _ p) u e) )

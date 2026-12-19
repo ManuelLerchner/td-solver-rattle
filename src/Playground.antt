@@ -12,8 +12,8 @@ pub table : {D : Type 0} → (ℕ → Bool) × (ℕ → D) → ℕ → List (Boo
 table r zero rest = rest
 table r (suc n) rest = table r n ((r.0 n, r.1 n) ∷ rest)
 
-pub answers : {D : Type 0} (L : Bounded D) → List (Equation L) → (count fuel x : ℕ) → Option (List (Bool × D))
-answers L qs count fuel x = map (λ r. table r count []) (run L qs fuel x)
+pub answers : {D : Type 0} (L : Bounded D) → List (Equation (L.dom)) → (count fuel x : ℕ) → Option (List (Bool × D))
+answers L qs count fuel x = map (λ r. table r count []) (run (L.dom) qs fuel x)
 
 -- The operations that an equation may use.
 pub intervals : Bounded Interval × (Interval → Interval → Interval) × (Interval → Interval → Interval)

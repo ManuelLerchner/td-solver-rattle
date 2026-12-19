@@ -2,17 +2,16 @@
 -- values in one domain. `correct` and `terminates` are about the equations as they are written,
 -- not about the trees that they become.
 
-from std.Bool use Bool, true
+from std.Bool use Bool, false, true
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Nat use suc, zero, ℕ, ℕ_discrete, ◌≤◌
+from std.Nat use suc, zero, ℕ, ℕ_discrete, ◌<◌, ◌≤◌
 from std.Option use Option, some
 from std.Path use refl, subst, ◌∙◌, ◌≡◌
 from td.Count use Mem
-from td.Domains use Bounded
 from td.Side use Covers, Domain, Tree, Vars, Within, answer, dep, partial_solution, query, side, solve, total_correctness, val
 
-mod _ {D : Type 0} (L : Bounded D) where
+mod _ {D : Type 0} (L : Domain D) where
   pub data Expr : Type 0 where
     lit : D → Expr
     var : ℕ → Expr
@@ -36,7 +35,7 @@ mod _ {D : Type 0} (L : Bounded D) where
 
   -- Unknowns are positions in the list. One past its end has no constraints.
   abbrev pub equation : List Equation → ℕ → Equation
-  equation [] n = record { rhs = lit (L.dom.bot); sides = [] }
+  equation [] n = record { rhs = lit (L.bot); sides = [] }
   equation (q ∷ qs) zero = q
   equation (q ∷ qs) (suc n) = equation qs n
 
@@ -56,7 +55,7 @@ mod _ {D : Type 0} (L : Bounded D) where
   tree q = publish (q.sides) (build (q.rhs) answer)
 
   abbrev pub doms : ℕ → Domain D
-  doms _ = L.dom
+  doms _ = L
 
   abbrev pub run : List Equation → ℕ → ℕ → Option ((ℕ → Bool) × (ℕ → D))
   run qs n x = solve ℕ_discrete doms (λ u. tree (equation qs u)) n x
@@ -96,7 +95,7 @@ mod _ {D : Type 0} (L : Bounded D) where
     build_after a (λ x. build b (λ y. k (f x y))) σ v (build_reads b (λ y. k (f (den a σ) y)) σ v p)
 
   abbrev pub Below : D → D → Type 0
-  Below a b = L.dom.leq a b ≡ true
+  Below a b = L.leq a b ≡ true
 
   -- Every contribution has arrived, and was computed from solved unknowns.
   abbrev pub Arrived : List (ℕ × Expr) → (ℕ → D) → Vars ℕ_discrete doms → Type 0
@@ -107,6 +106,10 @@ mod _ {D : Type 0} (L : Bounded D) where
   abbrev pub Holds : Equation → ℕ → (ℕ → D) → Vars ℕ_discrete doms → Type 0
   Holds q u σ s = Below (den (q.rhs) σ) (σ u)
     × ((v : ℕ) → Reads (q.rhs) v → s v ≡ true) × Arrived (q.sides) σ s
+
+  -- `x` is solved, and the equation of every solved unknown holds.
+  abbrev pub Correct : List Equation → ℕ → Vars ℕ_discrete doms → (ℕ → D) → Type 0
+  Correct qs x s σ = (s x ≡ true) × ((u : ℕ) → s u ≡ true → Holds (equation qs u) u σ s)
 
   publish_val : (cs : List (ℕ × Expr)) (t : Rhs) (σ : ℕ → D) → V (publish cs t) σ ≡ V t σ
   publish_val [] t σ = refl
@@ -126,10 +129,9 @@ mod _ {D : Type 0} (L : Bounded D) where
     ( z.0, λ v p. r v (build_reads (e.1) k σ v p)
     , arrived cs t σ s (λ v p. r v (build_after (e.1) k σ v p)) (z.1) )
 
-  -- If the solver returns, `x` is solved, and the equation of every solved unknown holds.
+  -- If the solver returns, its result is correct.
   pub correct : (qs : List Equation) (n x : ℕ) (s : Vars ℕ_discrete doms) (σ : ℕ → D)
-    → run qs n x ≡ some (s, σ)
-    → (s x ≡ true) × ((u : ℕ) → s u ≡ true → Holds (equation qs u) u σ s)
+    → run qs n x ≡ some (s, σ) → Correct qs x s σ
   correct qs n x s σ e =
     let p = partial_solution ℕ_discrete doms (λ u. tree (equation qs u)) n x s σ e in
     ( p.0
@@ -153,7 +155,7 @@ mod _ {D : Type 0} (L : Bounded D) where
   InsideAll R (c ∷ cs) = Mem (c.0) R × Inside R (c.1) × InsideAll R cs
 
   abbrev W : List ℕ → Rhs → Type 0
-  W R t = Within ℕ_discrete doms (λ u. answer (L.dom.bot)) R t
+  W R t = Within ℕ_discrete doms (λ u. answer (L.bot)) R t
 
   build_within : (R : List ℕ) (e : Expr) (k : D → Rhs) → Inside R e → ((d : D) → W R (k d)) → W R (build e k)
   build_within R (lit d) k i w = w d
@@ -168,14 +170,16 @@ mod _ {D : Type 0} (L : Bounded D) where
     build_within R (c.1) (λ d. side (c.0) d (publish cs t)) (i.1)
       (λ d. (i.0, publish_within R cs t (i.2) w))
 
-  pub terminates : (qs : List Equation) (R : List ℕ)
+  pub terminates : (height : D → ℕ)
+    → ((a b : D) → L.leq b a ≡ false → height (L.widen a b) < height a)
+    → (qs : List Equation) (R : List ℕ)
     → ((u : ℕ) → Mem u R → Inside R ((equation qs u).rhs) × InsideAll R ((equation qs u).sides))
     → (x : ℕ) → Mem x R
     → (n : ℕ) × (s : Vars ℕ_discrete doms) × (σ : ℕ → D)
       × ((m : ℕ) → n ≤ m → run qs m x ≡ some (s, σ))
-  terminates qs R inside x mx =
+  terminates height lowers qs R inside x mx =
     let z = total_correctness ℕ_discrete doms (λ u. tree (equation qs u)) R
-      (λ _. L.height) (λ _. L.lowers)
+      (λ _. height) (λ _. lowers)
       (λ u m. publish_within R ((equation qs u).sides) (build ((equation qs u).rhs) answer)
         ((inside u m).1) (build_within R ((equation qs u).rhs) answer ((inside u m).0) (λ d. tt)))
       x mx in
