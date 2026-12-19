@@ -2,3 +2,4 @@
 /.rattle/
 /.pixi/
 __pycache__/
+/site/solver.wasm

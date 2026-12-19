@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Turns checked AnTT definitions into JavaScript: site/solver.js, which the playground runs.
+"""Turns checked AnTT definitions into JavaScript: tests/extracted.js, which the tests compare the Rattle solver with.
 
 `antt print --standalone` gives every definition that the solver needs as core text. This translates the
 terms one by one and leaves out types and proofs. Arguments are lazy, as a strict translation would run
@@ -505,15 +505,15 @@ def extract():
 
 
 if __name__ == "__main__":
-    target = ROOT / "site/solver.js"
+    target = ROOT / "tests/extracted.js"
     try:
         code = extract()
     except Refused as error:
         sys.exit(f"error: {error}")
     if sys.argv[1:] == ["--check"]:
         if target.read_text() != code:
-            sys.exit("error: site/solver.js is out of date. Run `pixi run extract`.")
-        print("site/solver.js is up to date")
+            sys.exit("error: tests/extracted.js is out of date. Run `pixi run extract`.")
+        print("tests/extracted.js is up to date")
     else:
         target.parent.mkdir(exist_ok=True)
         target.write_text(code)

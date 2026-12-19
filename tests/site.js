@@ -1,15 +1,17 @@
-// Tests the playground's solver: known results, refused input, and random systems that AnTT evaluates as well.
+// Tests the playground with site/solver.wasm: known results, refused input, and random systems.
 "use strict";
-const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 const Sys = require("../site/system.js");
 const examples = require("../site/examples.js");
 const Graph = require("../site/graph.js");
+const Solver = require("../site/solver.js");
+const Model = require("./model.js");
 const { randomSystems, largeSystems } = require("./systems.js");
-const root = path.join(__dirname, "..");
+
+async function main() {
+await Solver.load(fs.readFileSync(path.join(__dirname, "../site/solver.wasm")));
 
 const results = (text) => {
   const system = Sys.parse(text);
@@ -55,65 +57,11 @@ for (const [text, line, message] of refused) {
 }
 console.log(`ok    ${refused.length} mistakes are refused`);
 
-const rounds = 150, systems = randomSystems(rounds);
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "td-site-"));
-try {
-  fs.cpSync(path.join(root, "src"), path.join(scratch, "src"), { recursive: true });
-  fs.copyFileSync(path.join(root, "antt-project.json"), path.join(scratch, "antt-project.json"));
-  fs.symlinkSync(path.join(root, ".toolchain"), path.join(scratch, ".toolchain"));
-  fs.appendFileSync(path.join(scratch, "src/Lib.antt"), "pub mod Random\n");
-  const parsed = systems.map(Sys.parse), calls = parsed.map((system) => Sys.input(system, 60));
-  const of = (sets) => calls.filter((_, i) => (i % 3 !== 0) === sets);
-  fs.writeFileSync(path.join(scratch, "src/Random.antt"), `
-from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌
-from std.Nat use ℕ
-from std.Option use Option, none, some
-from td.Domains use Bounded, Interval, common, held, hull, interval, may, pair, plus
-from td.Playground use answers
-from td.System use Equation, Expr, app, lit, var
-
-abbrev Set : Type 0
-Set = Bool × (Bool × Bool)
-
-abbrev mays : Bounded Set
-mays = pair may (pair may may)
-
-abbrev musts : Bounded Set
-musts = pair held (pair held held)
-
-abbrev each : (Bool → Bool → Bool) → Set → Set → Set
-each f a b = (f (a.0) (b.0), (f (a.1.0) (b.1.0), f (a.1.1) (b.1.1)))
-
-abbrev union : Set → Set → Set
-union = each (λ a b. a || b)
-
-abbrev meet : Set → Set → Set
-meet = each (λ a b. a && b)
-
-abbrev minus : Set → Set → Set
-minus = each (λ a b. a && not b)
-
-intervals : List (Option (List (Bool × Interval)))
-intervals = ${of(false).map((c) => `${c}\n  ∷ `).join("")}[]
-
-sets : List (Option (List (Bool × Set)))
-sets = ${of(true).map((c) => `${c}\n  ∷ `).join("")}[]
-`);
-  const antt = (name) => execFileSync(path.join(root, ".toolchain/antt"), ["nf", "--no-cache", "src/Random.antt", name],
-    { cwd: scratch, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 26 });
-  // AnTT prints numbers in unary.
-  const plain = (s) => s.replace(/--.*/g, "").replace(/[\s()]/g, "").replace(/((?:std\.Nat\.suc)*)std\.Nat\.zero/g, (_, sucs) => sucs.length / "std.Nat.suc".length);
-  const printed = (sets) => parsed.map((system, i) => {
-    if ((i % 3 !== 0) !== sets) return "";
-    return `${Sys.output(system, Sys.solve(system))}∷`;
-  }).join("") + "[]";
-  assert.equal(plain(printed(false)), plain(antt("intervals")));
-  assert.equal(plain(printed(true)), plain(antt("sets")));
-} finally {
-  fs.rmSync(scratch, { recursive: true });
-}
-console.log(`ok    ${rounds} random systems: AnTT and the JavaScript agree on every value, and AnTT reads the input as the page shows it`);
+// The solver of the proofs gives the same.
+const systems = [...examples.map((e) => e.text), ...randomSystems(3000), ...Object.values(largeSystems(Sys.LIMITS.unknowns))].map(Sys.parse);
+const rowsOf = (system, rows) => rows.map((r) => `${r.solved} ${Sys.show(system, r.value)}`);
+for (const system of systems) assert.deepEqual(rowsOf(system, Sys.solve(system).rows), rowsOf(system, Model.solve(system)), Sys.input(system));
+console.log(`ok    ${systems.length} systems: the page and the solver of the proofs agree on every value`);
 
 // Systems at the size limit have to finish. A long chain is the deepest, and a dense one the busiest.
 const n = Sys.LIMITS.unknowns;
@@ -124,3 +72,6 @@ for (const [name, text] of Object.entries(largeSystems(n))) {
   assert.ok(ms < 10000, `${name} took ${ms} ms`);
   console.log(`ok    ${name} of ${n} unknowns: ${ms} ms`);
 }
+}
+
+main().catch((error) => { console.error(error); process.exit(1); });

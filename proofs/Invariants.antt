@@ -1,12 +1,32 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ◌+◌
+from Prim.Native.Nat use ℕ, ◌+◌
+use Rattle.solver.crate.given as given
 from Rattle.solver.crate.given use solver-accepts-given, solver-effects_fit-given
 from Rattle.solver.specs use all_fit, effects_fit, unknown
+from Rattle.solver.types use App, Lit, Var, solver-Expr as Expr
+from RattleStatements.Proofs.Settled use by_induction
 from native.List use drop, length
 from std.Bool use true
-from std.Path use ◌≡◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- Freeing an expression ends, since each part of it is smaller.
+abbrev pub size : (D Op : Type 0) → Expr D Op → ℕ
+size _ _ (Lit _) = 0
+size _ _ (Var _) = 0
+size D Op (App _ a b) = size D Op a + size D Op b + 1
+
+-- No expression holds a `&mut`, so its size is known from the start.
+pub solver-Expr-size-settled {𝓁} : given.solver-Expr-size-settled-goal {𝓁} size
+solver-Expr-size-settled D Op _ _ _ _ _ =
+  by_induction {𝓁} (size D Op) refl λ _ _ same. (λ _. refl, (λ _. refl, λ _. node (same _) (same _)))
+  where
+    node : {a b c d : ℕ} → a ≡ b → c ≡ d → a + c + 1 ≡ b + d + 1
+    node {b} {c} p q = ap (λ n. n + c + 1) p ∙ ap (λ n. b + n + 1) q
+
+abbrev pub solver-Expr-impl-Drop-drop-size {𝓁} : given.solver-Expr-impl-Drop-drop-size-type {𝓁}
+solver-Expr-impl-Drop-drop-size D Op _ _ = size D Op
 
 -- `solve` needs no invariant for its search: nothing is claimed about that but safety. These two are for the loops of the
 -- final check. Each says that the check of what is left gives the result of the whole.

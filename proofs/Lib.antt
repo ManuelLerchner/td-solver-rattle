@@ -4,7 +4,7 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Steps
 
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.solver.crate.proofs.Steps use accepted, at_index, round
+from Rattle.solver.crate.proofs.Steps use accepted, at_index, at_inside, at_outside, round
 
 -- The tactic that tries every goal, with the lemmas that link the code to the model.
-pub ruleset default_tactic = (auto, at_index, round, accepted)
+pub ruleset default_tactic = (auto, at_index, at_inside, at_outside, round, accepted)

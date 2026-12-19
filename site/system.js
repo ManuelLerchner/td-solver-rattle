@@ -1,4 +1,4 @@
-// Reads a system of equations, and solves it with the extracted solver in solver.js.
+// Reads a system of equations, and has the solver in solver.wasm solve it.
 "use strict";
 const TdSystem = (() => {
 const S = typeof module !== "undefined" ? require("./solver.js") : TdSolver;
@@ -158,85 +158,46 @@ function parse(text) {
   return { domain: kind, elements, unknowns, goal: goal ? goal.name : unknowns[equations.size - 1].name };
 }
 
-// The values and operations of a domain, in the form that the extracted code uses.
-function domainOf(system) {
-  const { force } = S, bool = (b) => b ? S.yes : S.no, call = (f, a, b) => force(force(force(f)(a))(b));
-  let bounded, ops, encode, decode;
-  if (system.domain === "interval") {
-    const [domain, hull, common, plus] = [0, 1, 2, 3].map((k) => S.intervals["f" + k]);
-    bounded = domain;
-    ops = { "|": hull, "&": common, "+": plus };
-    encode = (v) => v === null ? S.none : S.some({ f0: v[0], f1: v[1] === Infinity ? S.none : S.some(v[1]) });
-    decode = (x) => {
-      const v = force(x);
-      if (v.t === 0) return null;
-      const pair = force(v.a[0]), high = force(pair.f1);
-      return [force(pair.f0), high.t === 0 ? Infinity : force(high.a[0])];
-    };
-  } else {
-    // A set over n elements is n - 1 nested pairs.
-    const one = S.facts[system.domain === "may" ? "f0" : "f1"], n = system.elements.length;
-    const nested = (leaf, join) => { let x = leaf; for (let k = 1; k < n; k++) x = join(leaf, x); return x; };
-    bounded = nested(one, (a, b) => force(force(force(force(S.both_domains)(null))(null))(a))(b));
-    const each = (f) => nested(f, (a, b) => force(force(force(force(S.both_operations)(null))(null))(a))(b));
-    ops = { "|": each(S.facts.f2), "&": each(S.facts.f3), "-": each(S.facts.f4) };
-    encode = (v) => v.slice(0, -1).reduceRight((rest, b) => ({ f0: bool(b), f1: rest }), bool(v[n - 1]));
-    decode = (x) => {
-      const out = [];
-      for (let k = 1; k < n; k++) { const pair = force(x); out.push(force(pair.f0).t === 1); x = pair.f1; }
-      out.push(force(x).t === 1);
-      return out;
-    };
-  }
-  const dom = force(force(bounded).fdom);
-  return { bounded, ops, encode, decode, bot: dom.fbot, call, leq: (a, b) => call(dom.fleq, a, b).t === 1 };
+// Numbers the unknowns, as the solver knows them by their position.
+const numbers = (system) => new Map(system.unknowns.map((u, i) => [u.name, i]));
+// A set has a bit for each element, and the first element has the lowest one.
+const bits = (v) => v.reduce((sum, b, i) => sum + (b ? 2 ** i : 0), 0);
+
+// The system as web/playground.rs reads it.
+function prefix(system) {
+  const index = numbers(system);
+  const value = (v) => system.domain !== "interval" ? bits(v) : v === null ? "empty" : `${v[0]} ${v[1] === Infinity ? "inf" : v[1]}`;
+  const expr = (e) => e === null ? "bot" : "lit" in e ? `lit ${value(e.lit)}` : "var" in e ? `var ${index.get(e.var)}`
+    : `${e.op} ${expr(e.left)} ${expr(e.right)}`;
+  return [system.domain, index.get(system.goal), system.unknowns.length,
+    ...system.unknowns.map((u) => `${u.sides.length} ${u.sides.map((s) => `${index.get(s.to)} ${expr(s.value)} `).join("")}${expr(u.rhs)}`),
+  ].join(" ");
 }
 
-// Its fuel. The solver terminates on every system that this file accepts, so this only has to be large.
-const FUEL = 1000000;
-
-// Hands the system to the extracted solver, and reads its answer. The rows are in the order of the unknowns. For each, `raw`
-// is the value as the extracted code has it, and `value` the same for people.
+// Has the solver solve the system. The rows are in the order of the unknowns. For each, `raw` is the value as the solver
+// gives it, and `value` the same for people.
 function solve(system) {
-  const D = domainOf(system), index = new Map(system.unknowns.map((u, i) => [u.name, i]));
-  const list = (items) => items.reduceRight((rest, x) => S.cons(x, rest), S.nil);
-  const expr = (e) => e === null ? S.lit(D.bot) : "lit" in e ? S.lit(D.encode(e.lit))
-    : "var" in e ? S.var(index.get(e.var)) : S.app(D.ops[e.op], expr(e.left), expr(e.right));
-  const equations = list(system.unknowns.map((u) => ({
-    frhs: expr(u.rhs), fsides: list(u.sides.map((s) => ({ f0: index.get(s.to), f1: expr(s.value) }))),
-  })));
-  let result = S.answers;
-  for (const argument of [null, D.bounded, equations, system.unknowns.length, FUEL, index.get(system.goal)]) {
-    result = S.force(S.force(result)(argument));
-  }
-  if (result.t === 0) throw new Error("The solver ran out of fuel.");
-  const rows = [];
-  for (let l = S.force(result.a[0]); l.t === 1; l = S.force(l.a[1])) {
-    const row = S.force(l.a[0]);
-    rows.push({ name: system.unknowns[rows.length].name, solved: S.force(row.f0).t === 1, raw: row.f1, value: D.decode(row.f1) });
-  }
+  const answer = S.answer(prefix(system));
+  // It has fuel for billions of steps, so this doesn't happen to a system of this size.
+  if (answer === "None") throw new Error("The solver ran out of fuel.");
+  const rows = answer.split("\n").map((line, i) => {
+    const at = line.indexOf(" "), raw = line.slice(at + 1);
+    return { name: system.unknowns[i].name, solved: line.slice(0, at) === "true", raw, value: valueOf(system, raw) };
+  });
   // An unknown that nothing read can still hold what solved equations contributed to it.
+  const index = numbers(system);
   system.unknowns.forEach((u, i) => { if (rows[i].solved) for (const s of u.sides) rows[index.get(s.to)].received = true; });
-  return { rows, checked: check(system, D, rows, index) };
+  return { rows };
 }
 
-// Evaluates every solved equation again, as nothing proves the translation to JavaScript.
-function check(system, D, rows, index) {
-  let count = 0;
-  const value = (e) => e === null ? D.bot : "lit" in e ? D.encode(e.lit)
-    : "var" in e ? read(index.get(e.var)) : D.call(D.ops[e.op], value(e.left), value(e.right));
-  const read = (i) => { if (!rows[i].solved) throw new Error(`${rows[i].name} was read and not solved.`); return rows[i].raw; };
-  const below = (e, i) => {
-    if (!D.leq(value(e), rows[i].raw)) throw new Error(`The result for ${rows[i].name} is too small.`);
-    count++;
-  };
-  if (!rows[index.get(system.goal)].solved) throw new Error(`${system.goal} was not solved.`);
-  system.unknowns.forEach((u, i) => {
-    if (!rows[i].solved) return;
-    if (u.rhs) below(u.rhs, i);
-    for (const s of u.sides) below(s.value, index.get(s.to));
-  });
-  return count;
+// Numbers can be larger than JavaScript's own.
+function valueOf(system, raw) {
+  if (system.domain !== "interval") {
+    const set = raw.endsWith("(u64::MAX)") ? null : BigInt(raw.slice(raw.indexOf("(") + 1, -1));
+    return system.elements.map((_, i) => set === null || (set >> BigInt(i) & 1n) === 1n);
+  }
+  const range = /^Range\((\d+), (?:None|Some\((\d+)\))\)$/.exec(raw);
+  return range ? [BigInt(range[1]), range[2] ? BigInt(range[2]) : Infinity] : null;
 }
 
 function show(system, v) {
@@ -244,38 +205,39 @@ function show(system, v) {
   return `{${system.elements.filter((_, i) => v[i]).join(", ")}}`;
 }
 
-// The call of `answers` in src/Playground.antt that `solve` makes, as AnTT would read it. For sets, `mays`, `union` and
-// so on stand for the domain and its operations on tuples with one fact for each element.
-function input(system, fuel = FUEL) {
-  const D = domainOf(system), index = new Map(system.unknowns.map((u, i) => [u.name, i])), sets = system.domain !== "interval";
-  const names = sets ? { "|": "union", "&": "meet", "-": "minus" } : { "|": "hull", "&": "common", "+": "plus" };
-  const lit = (v) => { const text = inAntt(system, v); return `(lit ${text.startsWith("some") ? `(${text})` : text})`; };
-  const expr = (e) => e === null ? lit(D.decode(D.bot)) : "lit" in e ? lit(e.lit)
-    : "var" in e ? `(var ${index.get(e.var)})` : `(app ${names[e.op]} ${expr(e.left)} ${expr(e.right)})`;
-  const equations = system.unknowns.map((u, i) => `    -- ${i}: ${u.name}
-    record {
-      rhs = ${expr(u.rhs).slice(1, -1)};
-      sides = ${u.sides.map((s) => `(${index.get(s.to)}, ${expr(s.value).slice(1, -1)}) ∷ `).join("")}[] } ∷
+// The call that web/playground.rs makes, in Rust.
+function input(system) {
+  const index = numbers(system), name = { may: "May", must: "Must" }[system.domain];
+  const ops = { "|": name ? "Union" : "Hull", "&": name ? "Intersection" : "Common", "+": "Plus", "-": "Difference" };
+  const value = (v) => name ? `${name}(0b${bits(v).toString(2)})` : v === null ? "Empty" : `Range(${v[0]}, ${v[1] === Infinity ? "None" : `Some(${v[1]})`})`;
+  const least = { interval: "Empty", may: "May(0)", must: "Must(u64::MAX)" }[system.domain];
+  const expr = (e) => e === null ? `Lit(${least})` : "lit" in e ? `Lit(${value(e.lit)})` : "var" in e ? `Var(${index.get(e.var)})`
+    : `App(${ops[e.op]}, Box::new(${expr(e.left)}), Box::new(${expr(e.right)}))`;
+  const equations = system.unknowns.map((u, i) => `    // ${i}: ${u.name}
+    Equation {
+      effects: vec![${u.sides.map((s) => `Effect { to: ${index.get(s.to)}, value: ${expr(s.value)} }`).join(", ")}],
+      rhs: ${expr(u.rhs)},
+    },
 `).join("");
-  return `answers ${sets ? `${system.domain}s` : "interval"}
-  (
-${equations}    [])
-  ${system.unknowns.length} -- unknowns
-  ${fuel} -- fuel
-  ${index.get(system.goal)} -- goal: ${system.goal}`;
+  return `solve(
+  &[
+${equations}  ],
+  ${index.get(system.goal)}, // goal: ${system.goal}
+  u32::MAX, // fuel
+)`;
 }
 
-// The answer of that call: for each unknown whether it is solved, and its value.
-function output(system, { rows }) {
-  return `some (
-${rows.map((r) => `  (${r.solved}, ${inAntt(system, r.value)}) ∷ -- ${r.name}\n`).join("")}  [])`;
+// What that call returns.
+function output({ rows }) {
+  const list = (key) => rows.map((r) => `    ${r[key]}, // ${r.name}\n`).join("");
+  return `Some(Solution {
+  solved: vec![
+${list("solved")}  ],
+  values: vec![
+${list("raw")}  ],
+})`;
 }
 
-function inAntt(system, v) {
-  if (system.domain !== "interval") return v.length === 1 ? String(v[0]) : v.map(String).reduceRight((rest, b) => `(${b}, ${rest})`);
-  return v === null ? "none" : `some (${v[0]}, ${v[1] === Infinity ? "none" : `some ${v[1]}`})`;
-}
-
-return { parse, solve, show, input, output, Mistake, LIMITS };
+return { parse, prefix, solve, show, input, output, Mistake, LIMITS };
 })();
 if (typeof module !== "undefined") module.exports = TdSystem;

@@ -1,12 +1,13 @@
 -- Each round of a loop in src/solver.rt does one step of the check in src/Check.antt.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
 from Rattle.solver.specs use Correct, Domain, all_fit, at, effects_fit, equation, fits, unknown
 from Rattle.solver.types use solver-Equation as Equation
-from native.List use drop, drop-eq-get_or-cons, length
+from native.List use drop, drop-eq-get_or-cons, get_elem?, get_or-eq_default, length
 from std.Bool use Bool, false, not, true, ◌||◌
 from std.List use List, [], map, ◌∷◌
-from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 use td.Check as check
 from td.Domains use both
 
@@ -16,6 +17,22 @@ pub at_index : {A : Type 0} (table : List A) (default : A) (x : ℕ)
 at_index [] default x = refl
 at_index (a ∷ table) default zero = refl
 at_index (a ∷ table) default (suc x) = at_index table default x
+
+-- Both branches of `at` in src/solver.rt.
+pub at_inside : {A : Type 0} (table : List A) (default v : A) (x : ℕ)
+  → get_elem? table x ≡ some v → at table default x ≡ v
+at_inside {A} table default v x is = sym (looked_up table x) ∙ ap (from_some default) is
+  where
+    from_some : A → Option A → A
+    from_some d none = d
+    from_some d (some a) = a
+    looked_up : (l : List A) (n : ℕ) → from_some default (get_elem? l n) ≡ at l default n
+    looked_up [] n = refl
+    looked_up (a ∷ l) zero = refl
+    looked_up (a ∷ l) (suc n) = looked_up l n
+
+pub at_outside : {A : Type 0} (table : List A) (default : A) (x : ℕ) → length table ≤ x → at table default x ≡ default
+at_outside table default x = get_or-eq_default table default
 
 mod _ {D Op : Type 0} (L : Domain D) (apply : Op → D → D → D) where
   -- `rest` are the equations after `u`.
