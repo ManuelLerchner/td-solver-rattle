@@ -1,115 +1,16 @@
 -- The side-effecting solver at work: the lock-set analysis of Example_side.thy, and a recursive
 -- function whose callers publish directly into its entry, a local unknown.
 
-from std.Bool use Bool, false, not, true, false≢true, ◌&&◌
+from std.Bool use Bool, false, true
 from std.HLevel use Discrete
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr
-from std.Nat use add-le-add, add-lt-add_of_le_of_lt, add-lt-add_of_lt_of_le, le_of_lt, le_refl, suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.Nat use ℕ, ◌≤◌
 from std.Option use Option, map, some
-from std.Path use refl, sym, ◌≡◌
+from std.Path use refl, ◌≡◌
 from td.Count use Mem
+from td.Domains use Bounded, held, pair_dom, pair_height, pair_keeps, pair_lowers, pair_widen
 from td.Side use Domain, Env, PartPostSolution, Tree, Vars, Within, answer, ask_for, destab, destab_iter, eval, iterate, query, repeat, set, side, solve, total_correctness, upd
-
--- A domain where every strict widening lowers a height.
-record Bounded (D : Type 0) : Type 0 where
-  dom : Domain D
-  height : D → ℕ
-  lowers : (a b : D) → dom.leq b a ≡ false → height (dom.widen a b) < height a
-  keeps : (a b : D) → dom.leq b a ≡ true → height (dom.widen a b) ≤ height a
-
-abbrev both : (a b : Bool) → a ≡ true → b ≡ true → (a && b) ≡ true
-both true b p q = q
-both false b p q = p
-
-abbrev left : (a b : Bool) → (a && b) ≡ true → a ≡ true
-left true b p = refl
-left false b p = p
-
-abbrev right : (a b : Bool) → (a && b) ≡ true → b ≡ true
-right true b p = p
-right false b p = absurd (false≢true p)
-
--- A lock that is surely held: iteration starts at `true`, one path without the lock gives `false`.
-abbrev held_leq : Bool → Bool → Bool
-held_leq true b = true
-held_leq false b = not b
-
-abbrev held_height : Bool → ℕ
-held_height true = suc zero
-held_height false = zero
-
-abbrev held_trans : (a b c : Bool) → held_leq a b ≡ true → held_leq b c ≡ true → held_leq a c ≡ true
-held_trans true b c p q = refl
-held_trans false true c p q = absurd (false≢true p)
-held_trans false false c p q = q
-
-abbrev held_refl : (a : Bool) → held_leq a a ≡ true
-held_refl true = refl
-held_refl false = refl
-
-abbrev held_old : (a b : Bool) → held_leq a (a && b) ≡ true
-held_old true b = refl
-held_old false b = refl
-
-abbrev held_new : (a b : Bool) → held_leq b (a && b) ≡ true
-held_new a true = refl
-held_new true false = refl
-held_new false false = refl
-
-held_lowers : (a b : Bool) → held_leq b a ≡ false → held_height (a && b) < held_height a
-held_lowers a true p = absurd (false≢true (sym p))
-held_lowers true false p = le_refl (suc zero)
-held_lowers false false p = absurd (false≢true (sym p))
-
-held_keeps : (a b : Bool) → held_leq b a ≡ true → held_height (a && b) ≤ held_height a
-held_keeps true true p = le_refl (suc zero)
-held_keeps true false p = absurd (false≢true p)
-held_keeps false b p = le_refl zero
-
-abbrev held : Bounded Bool
-held = record
-  { dom = record { bot = true; leq = held_leq; widen = λ a b. a && b; leq_refl = held_refl
-                 ; leq_trans = held_trans; widen_old = held_old; widen_new = held_new }
-  ; height = held_height; lowers = held_lowers; keeps = held_keeps }
-
-mod _ {A B : Type 0} (P : Bounded A) (Q : Bounded B) where
-  abbrev pair_leq : A × B → A × B → Bool
-  pair_leq a b = P.dom.leq (a.0) (b.0) && Q.dom.leq (a.1) (b.1)
-
-  abbrev pair_widen : A × B → A × B → A × B
-  pair_widen a b = (P.dom.widen (a.0) (b.0), Q.dom.widen (a.1) (b.1))
-
-  abbrev pair_height : A × B → ℕ
-  pair_height a = P.height (a.0) + Q.height (a.1)
-
-  pair_lowers : (a b : A × B) → pair_leq b a ≡ false → pair_height (pair_widen a b) < pair_height a
-  pair_lowers a b = go (P.dom.leq (b.0) (a.0)) refl (Q.dom.leq (b.1) (a.1)) refl
-    where
-      at_most : (k : Bool) → Q.dom.leq (b.1) (a.1) ≡ k
-        → Q.height (Q.dom.widen (a.1) (b.1)) ≤ Q.height (a.1)
-      at_most true q = Q.keeps (a.1) (b.1) q
-      at_most false q = le_of_lt (Q.lowers (a.1) (b.1) q)
-      go : (i : Bool) → P.dom.leq (b.0) (a.0) ≡ i → (j : Bool) → Q.dom.leq (b.1) (a.1) ≡ j
-        → (i && j) ≡ false → pair_height (pair_widen a b) < pair_height a
-      go false p j q e = add-lt-add_of_lt_of_le (P.lowers (a.0) (b.0) p) (at_most j q)
-      go true p false q e = add-lt-add_of_le_of_lt (P.keeps (a.0) (b.0) p) (Q.lowers (a.1) (b.1) q)
-      go true p true q e = absurd (false≢true (sym e))
-
-  pair_keeps : (a b : A × B) → pair_leq b a ≡ true → pair_height (pair_widen a b) ≤ pair_height a
-  pair_keeps a b p = add-le-add (P.keeps (a.0) (b.0) (left _ _ p))
-    (Q.keeps (a.1) (b.1) (right (P.dom.leq (b.0) (a.0)) _ p))
-
-  abbrev pair_dom : Domain (A × B)
-  pair_dom = record
-    { bot = (P.dom.bot, Q.dom.bot); leq = pair_leq; widen = pair_widen
-    ; leq_refl = λ a. both _ _ (P.dom.leq_refl (a.0)) (Q.dom.leq_refl (a.1))
-    ; leq_trans = λ a b c p q. both _ _
-        (P.dom.leq_trans (a.0) (b.0) (c.0) (left _ _ p) (left _ _ q))
-        (Q.dom.leq_trans (a.1) (b.1) (c.1)
-          (right (P.dom.leq (a.0) (b.0)) _ p) (right (P.dom.leq (b.0) (c.0)) _ q))
-    ; widen_old = λ a b. both _ _ (P.dom.widen_old (a.0) (b.0)) (Q.dom.widen_old (a.1) (b.1))
-    ; widen_new = λ a b. both _ _ (P.dom.widen_new (a.0) (b.0)) (Q.dom.widen_new (a.1) (b.1)) }
 
 -- `(a held?, b held?)`
 abbrev Locks : Type 0

@@ -1,0 +1,382 @@
+-- Domains for the side-effecting solver, each with a height that bounds its widening.
+
+from std.Bool use Bool, false, not, true, false≢true, ◌&&◌, ◌||◌
+from std.Nat use add-le-add, add-lt-add_of_le_of_lt, add-lt-add_of_lt_of_le, le_of_lt, le_refl, le_step, suc, suc-le-suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.Option use Option, none, some
+from std.Path use refl, sym, ◌≡◌
+from td.Side use Domain
+
+-- A domain where every strict widening lowers a height.
+pub record Bounded (D : Type 0) : Type 0 where
+  pub dom : Domain D
+  pub height : D → ℕ
+  pub lowers : (a b : D) → dom.leq b a ≡ false → height (dom.widen a b) < height a
+  pub keeps : (a b : D) → dom.leq b a ≡ true → height (dom.widen a b) ≤ height a
+
+abbrev pub both : (a b : Bool) → a ≡ true → b ≡ true → (a && b) ≡ true
+both true b p q = q
+both false b p q = p
+
+abbrev pub left : (a b : Bool) → (a && b) ≡ true → a ≡ true
+left true b p = refl
+left false b p = p
+
+abbrev pub right : (a b : Bool) → (a && b) ≡ true → b ≡ true
+right true b p = p
+right false b p = absurd (false≢true p)
+
+-- A lock that is surely held: iteration starts at `true`, one path without the lock gives `false`.
+abbrev pub held_leq : Bool → Bool → Bool
+held_leq true b = true
+held_leq false b = not b
+
+abbrev pub held_height : Bool → ℕ
+held_height true = suc zero
+held_height false = zero
+
+abbrev pub held_trans : (a b c : Bool) → held_leq a b ≡ true → held_leq b c ≡ true → held_leq a c ≡ true
+held_trans true b c p q = refl
+held_trans false true c p q = absurd (false≢true p)
+held_trans false false c p q = q
+
+abbrev pub held_refl : (a : Bool) → held_leq a a ≡ true
+held_refl true = refl
+held_refl false = refl
+
+abbrev pub held_old : (a b : Bool) → held_leq a (a && b) ≡ true
+held_old true b = refl
+held_old false b = refl
+
+abbrev pub held_new : (a b : Bool) → held_leq b (a && b) ≡ true
+held_new a true = refl
+held_new true false = refl
+held_new false false = refl
+
+pub held_lowers : (a b : Bool) → held_leq b a ≡ false → held_height (a && b) < held_height a
+held_lowers a true p = absurd (false≢true (sym p))
+held_lowers true false p = le_refl (suc zero)
+held_lowers false false p = absurd (false≢true (sym p))
+
+pub held_keeps : (a b : Bool) → held_leq b a ≡ true → held_height (a && b) ≤ held_height a
+held_keeps true true p = le_refl (suc zero)
+held_keeps true false p = absurd (false≢true p)
+held_keeps false b p = le_refl zero
+
+abbrev pub held : Bounded Bool
+held = record
+  { dom = record { bot = true; leq = held_leq; widen = λ a b. a && b; leq_refl = held_refl
+                 ; leq_trans = held_trans; widen_old = held_old; widen_new = held_new }
+  ; height = held_height; lowers = held_lowers; keeps = held_keeps }
+
+mod _ {A B : Type 0} (P : Bounded A) (Q : Bounded B) where
+  abbrev pub pair_leq : A × B → A × B → Bool
+  pair_leq a b = P.dom.leq (a.0) (b.0) && Q.dom.leq (a.1) (b.1)
+
+  abbrev pub pair_widen : A × B → A × B → A × B
+  pair_widen a b = (P.dom.widen (a.0) (b.0), Q.dom.widen (a.1) (b.1))
+
+  abbrev pub pair_height : A × B → ℕ
+  pair_height a = P.height (a.0) + Q.height (a.1)
+
+  pub pair_lowers : (a b : A × B) → pair_leq b a ≡ false → pair_height (pair_widen a b) < pair_height a
+  pair_lowers a b = go (P.dom.leq (b.0) (a.0)) refl (Q.dom.leq (b.1) (a.1)) refl
+    where
+      at_most : (k : Bool) → Q.dom.leq (b.1) (a.1) ≡ k
+        → Q.height (Q.dom.widen (a.1) (b.1)) ≤ Q.height (a.1)
+      at_most true q = Q.keeps (a.1) (b.1) q
+      at_most false q = le_of_lt (Q.lowers (a.1) (b.1) q)
+      go : (i : Bool) → P.dom.leq (b.0) (a.0) ≡ i → (j : Bool) → Q.dom.leq (b.1) (a.1) ≡ j
+        → (i && j) ≡ false → pair_height (pair_widen a b) < pair_height a
+      go false p j q e = add-lt-add_of_lt_of_le (P.lowers (a.0) (b.0) p) (at_most j q)
+      go true p false q e = add-lt-add_of_le_of_lt (P.keeps (a.0) (b.0) p) (Q.lowers (a.1) (b.1) q)
+      go true p true q e = absurd (false≢true (sym e))
+
+  pub pair_keeps : (a b : A × B) → pair_leq b a ≡ true → pair_height (pair_widen a b) ≤ pair_height a
+  pair_keeps a b p = add-le-add (P.keeps (a.0) (b.0) (left _ _ p))
+    (Q.keeps (a.1) (b.1) (right (P.dom.leq (b.0) (a.0)) _ p))
+
+  abbrev pub pair_dom : Domain (A × B)
+  pair_dom = record
+    { bot = (P.dom.bot, Q.dom.bot); leq = pair_leq; widen = pair_widen
+    ; leq_refl = λ a. both _ _ (P.dom.leq_refl (a.0)) (Q.dom.leq_refl (a.1))
+    ; leq_trans = λ a b c p q. both _ _
+        (P.dom.leq_trans (a.0) (b.0) (c.0) (left _ _ p) (left _ _ q))
+        (Q.dom.leq_trans (a.1) (b.1) (c.1)
+          (right (P.dom.leq (a.0) (b.0)) _ p) (right (P.dom.leq (b.0) (c.0)) _ q))
+    ; widen_old = λ a b. both _ _ (P.dom.widen_old (a.0) (b.0)) (Q.dom.widen_old (a.1) (b.1))
+    ; widen_new = λ a b. both _ _ (P.dom.widen_new (a.0) (b.0)) (Q.dom.widen_new (a.1) (b.1)) }
+
+-- A fact that may hold: iteration starts at `false`, one path with the fact gives `true`.
+abbrev pub may_leq : Bool → Bool → Bool
+may_leq false b = true
+may_leq true b = b
+
+abbrev pub may_height : Bool → ℕ
+may_height false = suc zero
+may_height true = zero
+
+abbrev pub may_trans : (a b c : Bool) → may_leq a b ≡ true → may_leq b c ≡ true → may_leq a c ≡ true
+may_trans false b c p q = refl
+may_trans true true c p q = q
+may_trans true false c p q = absurd (false≢true p)
+
+abbrev pub may_refl : (a : Bool) → may_leq a a ≡ true
+may_refl true = refl
+may_refl false = refl
+
+abbrev pub may_old : (a b : Bool) → may_leq a (a || b) ≡ true
+may_old true b = refl
+may_old false b = refl
+
+abbrev pub may_new : (a b : Bool) → may_leq b (a || b) ≡ true
+may_new a false = refl
+may_new true true = refl
+may_new false true = refl
+
+pub may_lowers : (a b : Bool) → may_leq b a ≡ false → may_height (a || b) < may_height a
+may_lowers a false p = absurd (false≢true (sym p))
+may_lowers false true p = le_refl (suc zero)
+may_lowers true true p = absurd (false≢true (sym p))
+
+pub may_keeps : (a b : Bool) → may_leq b a ≡ true → may_height (a || b) ≤ may_height a
+may_keeps false false p = le_refl (suc zero)
+may_keeps false true p = absurd (false≢true p)
+may_keeps true b p = le_refl zero
+
+abbrev pub may : Bounded Bool
+may = record
+  { dom = record { bot = false; leq = may_leq; widen = λ a b. a || b; leq_refl = may_refl
+                 ; leq_trans = may_trans; widen_old = may_old; widen_new = may_new }
+  ; height = may_height; lowers = may_lowers; keeps = may_keeps }
+
+abbrev pub pair : {A B : Type 0} → Bounded A → Bounded B → Bounded (A × B)
+pair P Q = record
+  { dom = pair_dom P Q; height = pair_height P Q; lowers = pair_lowers P Q; keeps = pair_keeps P Q }
+
+-- `none` is a new least element, for what is unreachable.
+mod _ {A : Type 0} (P : Bounded A) where
+  abbrev pub lift_leq : Option A → Option A → Bool
+  lift_leq none b = true
+  lift_leq (some a) none = false
+  lift_leq (some a) (some b) = P.dom.leq a b
+
+  abbrev pub lift_widen : Option A → Option A → Option A
+  lift_widen none b = b
+  lift_widen (some a) none = some a
+  lift_widen (some a) (some b) = some (P.dom.widen a b)
+
+  abbrev pub lift_refl : (a : Option A) → lift_leq a a ≡ true
+  lift_refl none = refl
+  lift_refl (some a) = P.dom.leq_refl a
+
+  abbrev pub lift_trans : (a b c : Option A)
+    → lift_leq a b ≡ true → lift_leq b c ≡ true → lift_leq a c ≡ true
+  lift_trans none b c p q = refl
+  lift_trans (some a) none c p q = absurd (false≢true p)
+  lift_trans (some a) (some b) none p q = absurd (false≢true q)
+  lift_trans (some a) (some b) (some c) p q = P.dom.leq_trans a b c p q
+
+  abbrev pub lift_old : (a b : Option A) → lift_leq a (lift_widen a b) ≡ true
+  lift_old none b = refl
+  lift_old (some a) none = P.dom.leq_refl a
+  lift_old (some a) (some b) = P.dom.widen_old a b
+
+  abbrev pub lift_new : (a b : Option A) → lift_leq b (lift_widen a b) ≡ true
+  lift_new none none = refl
+  lift_new none (some b) = P.dom.leq_refl b
+  lift_new (some a) none = refl
+  lift_new (some a) (some b) = P.dom.widen_new a b
+
+  -- `n` is a bound on all heights below.
+  abbrev pub lift_height : ℕ → Option A → ℕ
+  lift_height n none = suc n
+  lift_height n (some a) = P.height a
+
+  pub lift_lowers : (n : ℕ) → ((a : A) → P.height a ≤ n) → (a b : Option A)
+    → lift_leq b a ≡ false → lift_height n (lift_widen a b) < lift_height n a
+  lift_lowers n h a none p = absurd (false≢true (sym p))
+  lift_lowers n h none (some b) p = suc-le-suc (h b)
+  lift_lowers n h (some a) (some b) p = P.lowers a b p
+
+  pub lift_keeps : (n : ℕ) (a b : Option A)
+    → lift_leq b a ≡ true → lift_height n (lift_widen a b) ≤ lift_height n a
+  lift_keeps n none none p = le_refl (suc n)
+  lift_keeps n none (some b) p = absurd (false≢true p)
+  lift_keeps n (some a) none p = le_refl (P.height a)
+  lift_keeps n (some a) (some b) p = P.keeps a b p
+
+  abbrev pub lift : (n : ℕ) → ((a : A) → P.height a ≤ n) → Bounded (Option A)
+  lift n h = record
+    { dom = record { bot = none; leq = lift_leq; widen = lift_widen; leq_refl = lift_refl
+                   ; leq_trans = lift_trans; widen_old = lift_old; widen_new = lift_new }
+    ; height = lift_height n; lowers = lift_lowers n h; keeps = lift_keeps n }
+
+-- Intervals of natural numbers --------------------------------------------------------------------
+
+abbrev pub at_most : ℕ → ℕ → Bool
+at_most zero n = true
+at_most (suc m) zero = false
+at_most (suc m) (suc n) = at_most m n
+
+abbrev pub at_most_refl : (n : ℕ) → at_most n n ≡ true
+at_most_refl zero = refl
+at_most_refl (suc n) = at_most_refl n
+
+abbrev pub at_most_trans : (a b c : ℕ) → at_most a b ≡ true → at_most b c ≡ true → at_most a c ≡ true
+at_most_trans zero b c p q = refl
+at_most_trans (suc a) zero c p q = absurd (false≢true p)
+at_most_trans (suc a) (suc b) zero p q = absurd (false≢true q)
+at_most_trans (suc a) (suc b) (suc c) p q = at_most_trans a b c p q
+
+abbrev pub choose : {A : Type 0} → Bool → A → A → A
+choose true a b = a
+choose false a b = b
+
+abbrev pub least : ℕ → ℕ → ℕ
+least a b = choose (at_most a b) a b
+
+abbrev pub most : ℕ → ℕ → ℕ
+most a b = choose (at_most a b) b a
+
+-- A lower bound. An unstable one is widened to 0.
+abbrev pub lower_widen : ℕ → ℕ → ℕ
+lower_widen a b = choose (at_most a b) a zero
+
+abbrev pub lower_old : (a b : ℕ) (k : Bool) → at_most (choose k a zero) a ≡ true
+lower_old a b true = at_most_refl a
+lower_old a b false = refl
+
+abbrev pub lower_new : (a b : ℕ) (k : Bool) → at_most a b ≡ k → at_most (choose k a zero) b ≡ true
+lower_new a b true p = p
+lower_new a b false p = refl
+
+abbrev pub lower_height : ℕ → ℕ
+lower_height zero = zero
+lower_height (suc n) = suc zero
+
+pub lower_lowers : (a b : ℕ) → at_most a b ≡ false → lower_height (lower_widen a b) < lower_height a
+lower_lowers zero b p = absurd (false≢true (sym p))
+lower_lowers (suc a) b p = go (at_most (suc a) b) p
+  where
+    go : (k : Bool) → k ≡ false → lower_height (choose k (suc a) zero) < suc zero
+    go true q = absurd (false≢true (sym q))
+    go false q = le_refl (suc zero)
+
+pub lower_keeps : (a b : ℕ) → at_most a b ≡ true → lower_height (lower_widen a b) ≤ lower_height a
+lower_keeps a b p = go (at_most a b) p
+  where
+    go : (k : Bool) → k ≡ true → lower_height (choose k a zero) ≤ lower_height a
+    go true q = le_refl (lower_height a)
+    go false q = absurd (false≢true q)
+
+abbrev pub lower : Bounded ℕ
+lower = record
+  { dom = record { bot = zero; leq = λ a b. at_most b a; widen = lower_widen; leq_refl = at_most_refl
+                 ; leq_trans = λ a b c p q. at_most_trans c b a q p
+                 ; widen_old = λ a b. lower_old a b (at_most a b)
+                 ; widen_new = λ a b. lower_new a b (at_most a b) refl }
+  ; height = lower_height; lowers = lower_lowers; keeps = lower_keeps }
+
+-- An upper bound. `none` is infinity, and an unstable bound is widened to it.
+abbrev pub upper_leq : Option ℕ → Option ℕ → Bool
+upper_leq a none = true
+upper_leq none (some b) = false
+upper_leq (some a) (some b) = at_most a b
+
+abbrev pub upper_widen : Option ℕ → Option ℕ → Option ℕ
+upper_widen a b = choose (upper_leq b a) a none
+
+abbrev pub upper_refl : (a : Option ℕ) → upper_leq a a ≡ true
+upper_refl none = refl
+upper_refl (some a) = at_most_refl a
+
+abbrev pub upper_trans : (a b c : Option ℕ)
+  → upper_leq a b ≡ true → upper_leq b c ≡ true → upper_leq a c ≡ true
+upper_trans a b none p q = refl
+upper_trans a none (some c) p q = absurd (false≢true q)
+upper_trans none (some b) (some c) p q = absurd (false≢true p)
+upper_trans (some a) (some b) (some c) p q = at_most_trans a b c p q
+
+abbrev pub upper_old : (a : Option ℕ) (k : Bool) → upper_leq a (choose k a none) ≡ true
+upper_old a true = upper_refl a
+upper_old a false = refl
+
+abbrev pub upper_new : (a b : Option ℕ) (k : Bool) → upper_leq b a ≡ k
+  → upper_leq b (choose k a none) ≡ true
+upper_new a b true p = p
+upper_new a b false p = refl
+
+abbrev pub upper_height : Option ℕ → ℕ
+upper_height none = zero
+upper_height (some n) = suc zero
+
+pub upper_lowers : (a b : Option ℕ) → upper_leq b a ≡ false
+  → upper_height (upper_widen a b) < upper_height a
+upper_lowers none b p = absurd (false≢true (sym p))
+upper_lowers (some a) b p = go (upper_leq b (some a)) p
+  where
+    go : (k : Bool) → k ≡ false → upper_height (choose k (some a) none) < suc zero
+    go true q = absurd (false≢true (sym q))
+    go false q = le_refl (suc zero)
+
+pub upper_keeps : (a b : Option ℕ) → upper_leq b a ≡ true
+  → upper_height (upper_widen a b) ≤ upper_height a
+upper_keeps a b p = go (upper_leq b a) p
+  where
+    go : (k : Bool) → k ≡ true → upper_height (choose k a none) ≤ upper_height a
+    go true q = le_refl (upper_height a)
+    go false q = absurd (false≢true q)
+
+abbrev pub upper : Bounded (Option ℕ)
+upper = record
+  { dom = record { bot = none; leq = upper_leq; widen = upper_widen; leq_refl = upper_refl
+                 ; leq_trans = upper_trans; widen_old = λ a b. upper_old a (upper_leq b a)
+                 ; widen_new = λ a b. upper_new a b (upper_leq b a) refl }
+  ; height = upper_height; lowers = upper_lowers; keeps = upper_keeps }
+
+-- `none` is the empty interval.
+abbrev pub Interval : Type 0
+Interval = Option (ℕ × Option ℕ)
+
+pub bound_height : (a : ℕ × Option ℕ) → pair_height lower upper a ≤ suc (suc zero)
+bound_height (zero, none) = le_step (le_step (le_refl zero))
+bound_height (zero, some n) = le_step (le_refl (suc zero))
+bound_height (suc m, none) = le_step (le_refl (suc zero))
+bound_height (suc m, some n) = le_refl (suc (suc zero))
+
+abbrev pub interval : Bounded Interval
+interval = lift (pair lower upper) (suc (suc zero)) bound_height
+
+abbrev pub upper_most : Option ℕ → Option ℕ → Option ℕ
+upper_most none b = none
+upper_most (some a) none = none
+upper_most (some a) (some b) = some (most a b)
+
+abbrev pub upper_least : Option ℕ → Option ℕ → Option ℕ
+upper_least none b = b
+upper_least (some a) none = some a
+upper_least (some a) (some b) = some (least a b)
+
+abbrev pub upper_add : Option ℕ → Option ℕ → Option ℕ
+upper_add none b = none
+upper_add (some a) none = none
+upper_add (some a) (some b) = some (a + b)
+
+-- The smallest interval that has both.
+abbrev pub hull : Interval → Interval → Interval
+hull none b = b
+hull (some a) none = some a
+hull (some a) (some b) = some (least (a.0) (b.0), upper_most (a.1) (b.1))
+
+abbrev pub nonempty : ℕ × Option ℕ → Interval
+nonempty a = choose (upper_leq (some (a.0)) (a.1)) (some a) none
+
+abbrev pub common : Interval → Interval → Interval
+common none b = none
+common (some a) none = none
+common (some a) (some b) = nonempty (most (a.0) (b.0), upper_least (a.1) (b.1))
+
+abbrev pub plus : Interval → Interval → Interval
+plus none b = none
+plus (some a) none = none
+plus (some a) (some b) = some (a.0 + b.0, upper_add (a.1) (b.1))

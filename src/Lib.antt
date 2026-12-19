@@ -2,5 +2,6 @@ pub mod Solver
 pub mod Example
 pub mod Count
 pub mod Side
+pub mod Domains
 pub mod SideExample
 pub mod Machine
