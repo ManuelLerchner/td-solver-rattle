@@ -244,6 +244,38 @@ function show(system, v) {
   return `{${system.elements.filter((_, i) => v[i]).join(", ")}}`;
 }
 
-return { parse, solve, show, Mistake, LIMITS };
+// The call of `answers` in src/Playground.antt that `solve` makes, as AnTT would read it. For sets, `mays`, `union` and
+// so on stand for the domain and its operations on tuples with one fact for each element.
+function input(system, fuel = FUEL) {
+  const D = domainOf(system), index = new Map(system.unknowns.map((u, i) => [u.name, i])), sets = system.domain !== "interval";
+  const names = sets ? { "|": "union", "&": "meet", "-": "minus" } : { "|": "hull", "&": "common", "+": "plus" };
+  const lit = (v) => { const text = inAntt(system, v); return `(lit ${text.startsWith("some") ? `(${text})` : text})`; };
+  const expr = (e) => e === null ? lit(D.decode(D.bot)) : "lit" in e ? lit(e.lit)
+    : "var" in e ? `(var ${index.get(e.var)})` : `(app ${names[e.op]} ${expr(e.left)} ${expr(e.right)})`;
+  const equations = system.unknowns.map((u, i) => `    -- ${i}: ${u.name}
+    record {
+      rhs = ${expr(u.rhs).slice(1, -1)};
+      sides = ${u.sides.map((s) => `(${index.get(s.to)}, ${expr(s.value).slice(1, -1)}) ∷ `).join("")}[] } ∷
+`).join("");
+  return `answers ${sets ? `${system.domain}s` : "interval"}
+  (
+${equations}    [])
+  ${system.unknowns.length} -- unknowns
+  ${fuel} -- fuel
+  ${index.get(system.goal)} -- goal: ${system.goal}`;
+}
+
+// The answer of that call: for each unknown whether it is solved, and its value.
+function output(system, { rows }) {
+  return `some (
+${rows.map((r) => `  (${r.solved}, ${inAntt(system, r.value)}) ∷ -- ${r.name}\n`).join("")}  [])`;
+}
+
+function inAntt(system, v) {
+  if (system.domain !== "interval") return v.length === 1 ? String(v[0]) : v.map(String).reduceRight((rest, b) => `(${b}, ${rest})`);
+  return v === null ? "none" : `some (${v[0]}, ${v[1] === Infinity ? "none" : `some ${v[1]}`})`;
+}
+
+return { parse, solve, show, input, output, Mistake, LIMITS };
 })();
 if (typeof module !== "undefined") module.exports = TdSystem;
