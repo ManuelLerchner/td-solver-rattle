@@ -1,0 +1,87 @@
+-- Sums over a list, and functions of a fuel that settle on a result.
+
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Nat use add-le-add, add-lt-add_of_le_of_lt, add-lt-add_of_lt_of_le, le-max_left, le-max_right, le_of_suc-le-suc, le_refl, le_step, le_trans, max, not-suc-le-zero, suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.Option use Option, some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+from td.Solver use bind
+
+abbrev pub Mem : {X : Type 0} → X → List X → Type 0
+Mem x [] = ⊥
+Mem x (y ∷ ys) = (y ≡ x) ⊎ Mem x ys
+
+pub total : {X : Type 0} → List X → (X → ℕ) → ℕ
+total [] f = zero
+total (x ∷ xs) f = f x + total xs f
+
+pub total_le : {X : Type 0} (xs : List X) (f g : X → ℕ) → ((x : X) → f x ≤ g x)
+  → total xs f ≤ total xs g
+unfolding total
+total_le [] f g h = le_refl zero
+total_le (x ∷ xs) f g h = add-le-add (h x) (total_le xs f g h)
+
+pub total_lt : {X : Type 0} (xs : List X) (f g : X → ℕ) (k : X) → ((x : X) → f x ≤ g x)
+  → Mem k xs → f k < g k → total xs f < total xs g
+unfolding total
+total_lt [] f g k h m l = absurd m
+total_lt (x ∷ xs) f g k h (inl p) l = add-lt-add_of_lt_of_le (subst (λ z. f z < g z) (sym p) l) (total_le xs f g h)
+total_lt (x ∷ xs) f g k h (inr p) l = add-lt-add_of_le_of_lt (h x) (total_lt xs f g k h p l)
+
+-- `f` gives the same `r` for all fuel from some point on, and `P r` holds.
+abbrev pub Settles : {A : Type 0} → (ℕ → Option A) → (A → Type 0) → Type 0
+Settles {A} f P = (m : ℕ) × (r : A) × P r × ((n : ℕ) → m ≤ n → f n ≡ some r)
+
+pub settle_now : {A : Type 0} (f : ℕ → Option A) (P : A → Type 0) (r : A)
+  → ((n : ℕ) → f n ≡ some r) → P r → Settles f P
+settle_now f P r e p = (zero, r, p, λ n _. e n)
+
+pub settle_bind : {A B : Type 0} (f : ℕ → Option A) (k : ℕ → A → Option B) (P : A → Type 0)
+  (Q : B → Type 0) → Settles f P → ((a : A) → P a → Settles (λ n. k n a) Q)
+  → Settles (λ n. bind (f n) (k n)) Q
+settle_bind f k P Q (m, a, p, e) h =
+  let s = h a p in
+  ( max m (s.0), s.1, s.2
+  , λ n l. ap (λ z. bind z (k n)) (e n (le_trans (le-max_left m (s.0)) l))
+      ∙ s.3 n (le_trans (le-max_right m (s.0)) l) )
+
+pub settle_suc : {A : Type 0} (f g : ℕ → Option A) (P : A → Type 0)
+  → ((n : ℕ) → g (suc n) ≡ f n) → Settles f P → Settles g P
+settle_suc f g P h (m, r, p, e) = (suc m, r, p, go)
+  where
+    go : (n : ℕ) → suc m ≤ n → g n ≡ some r
+    go zero l = absurd (not-suc-le-zero l)
+    go (suc n) l = h n ∙ e n (le_of_suc-le-suc l)
+
+pub settle_weaken : {A : Type 0} (f : ℕ → Option A) (P Q : A → Type 0) → Settles f P
+  → ((r : A) → P r → Q r) → Settles f Q
+settle_weaken f P Q (m, r, p, e) h = (m, r, h r p, e)
+
+-- The same for a function of two fuels, where the second drives a loop of its own.
+abbrev pub Settles₂ : {A : Type 0} → (ℕ → ℕ → Option A) → (A → Type 0) → Type 0
+Settles₂ {A} f P = (m : ℕ) × (r : A) × P r × ((n k : ℕ) → m ≤ n → m ≤ k → f n k ≡ some r)
+
+pub settle_loop : {A B : Type 0} (f : ℕ → Option A) (g : ℕ → ℕ → Option B)
+  (next : ℕ → ℕ → A → Option B) (P : A → Type 0) (Q : B → Type 0)
+  → ((n k : ℕ) → g n (suc k) ≡ bind (f n) (next n k))
+  → Settles f P → ((a : A) → P a → Settles₂ (λ n k. next n k a) Q) → Settles₂ g Q
+settle_loop f g next P Q step (m, a, p, e) h = go (h a p)
+  where
+    go : Settles₂ (λ n k. next n k a) Q → Settles₂ g Q
+    go (m', r, q, e') = (suc (max m m'), r, q, fin)
+      where
+        fin : (n k : ℕ) → suc (max m m') ≤ n → suc (max m m') ≤ k → g n k ≡ some r
+        fin n zero l l' = absurd (not-suc-le-zero l')
+        fin n (suc k) l l' =
+          let a1 = le_trans (le-max_left m m') (le_trans (le_step (le_refl (max m m'))) l) in
+          let a2 = le_trans (le-max_right m m') (le_trans (le_step (le_refl (max m m'))) l) in
+          let a3 = le_trans (le-max_right m m') (le_of_suc-le-suc l') in
+          step n k ∙ ap (λ z. bind z (next n k)) (e n a1) ∙ e' n k a2 a3
+
+pub settle_diagonal : {A : Type 0} (f : ℕ → ℕ → Option A) (P : A → Type 0)
+  → Settles₂ f P → Settles (λ n. f n n) P
+settle_diagonal f P (m, r, p, e) = (m, r, p, λ n l. e n n l l)
+
+pub settle_now₂ : {A : Type 0} (f : ℕ → ℕ → Option A) (P : A → Type 0) (r : A)
+  → ((n k : ℕ) → f n k ≡ some r) → P r → Settles₂ f P
+settle_now₂ f P r e p = (zero, r, p, λ n k _ _. e n k)

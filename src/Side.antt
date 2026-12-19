@@ -1,0 +1,1002 @@
+-- A side-effecting top-down solver after TD_side.thy (td-verification), locale TD_side_unopt.
+-- It differs in one decision: a value is only ever widened, never replaced. So a contribution to
+-- any unknown survives the re-evaluation of that unknown, and side effects need no separate kind
+-- of global unknown: a global is an unknown whose right-hand side answers `bot`.
+
+from std.Bool use Bool, false, true, false≢true
+from std.HLevel use Discrete, hedberg
+from std.List use List, [], ◌∷◌
+from std.Logic use if_neg, if_pos, inl, inr, ite, ◌⊎◌
+from std.Nat use le_of_lt, le_of_suc-le-suc, le_refl as nat_refl, le_step, le_trans as nat_trans, lt_of_le_of_lt, lt_of_lt_of_le, not-suc-le-zero, suc, zero, ℕ, ◌<◌, ◌≤◌
+from std.Option use Option, none, none-ne-some, some, some_inj
+from std.Path use ap, refl, subst, subst_refl, sym, ◌∙◌, ◌≡◌
+from td.Count use Mem, Settles, Settles₂, settle_bind, settle_diagonal, settle_loop, settle_now, settle_now₂, settle_suc, settle_weaken, total, total_le, total_lt
+from td.Solver use bind, bind_some
+
+-- Each unknown `x` has its own type of values `D x`. `A` is the type of the answer.
+pub data Tree (X : Type 0) (D : X → Type 0) (A : Type 0) : Type 0 where
+  answer : A → Tree X D A
+  query : (y : X) → (D y → Tree X D A) → Tree X D A
+  side : (y : X) → D y → Tree X D A → Tree X D A
+
+-- `widen` may be a join. Nothing here asks for least upper bounds.
+pub record Domain (D : Type 0) : Type 0 where
+  pub bot : D
+  pub leq : D → D → Bool
+  pub widen : D → D → D
+  pub leq_refl : (a : D) → leq a a ≡ true
+  pub leq_trans : (a b c : D) → leq a b ≡ true → leq b c ≡ true → leq a c ≡ true
+  pub widen_old : (a b : D) → leq a (widen a b) ≡ true
+  pub widen_new : (a b : D) → leq b (widen a b) ≡ true
+
+mod _ {K A : Type 0} (eqk : Discrete K) where
+  unfoldable pub upd : (K → A) → K → A → K → A
+  upd f k a j = ite (eqk k j) a (f j)
+
+  pub upd_same : (f : K → A) (k : K) (a : A) → upd f k a k ≡ a
+  unfolding upd
+  upd_same f k a = if_pos (eqk k k) refl a (f k)
+
+  pub upd_other : (f : K → A) (k : K) (a : A) (j : K) → ¬ (k ≡ j) → upd f k a j ≡ f j
+  unfolding upd
+  upd_other f k a j ne = if_neg (eqk k j) ne a (f j)
+
+mod _ {K : Type 0} {D : K → Type 0} (eqk : Discrete K) where
+  abbrev pub put : {k j : K} → Dec (k ≡ j) → D k → D j → D j
+  put (yes p) a b = subst D p a
+  put (no q) a b = b
+
+  -- `upd` where the type of the value depends on the key.
+  unfoldable pub set : ((k : K) → D k) → (k : K) → D k → (k : K) → D k
+  set f k a j = put (eqk k j) a (f j)
+
+  pub set_same : (f : (k : K) → D k) (k : K) (a : D k) → set f k a k ≡ a
+  unfolding set
+  set_same f k a = go (eqk k k)
+    where
+      go : (d : Dec (k ≡ k)) → put d a (f k) ≡ a
+      go (yes p) = ap (λ q. subst D q a) (hedberg eqk k k p refl) ∙ subst_refl D a
+      go (no q) = absurd (q refl)
+
+  pub set_other : (f : (k : K) → D k) (k : K) (a : D k) (j : K) → ¬ (k ≡ j) → set f k a j ≡ f j
+  unfolding set
+  set_other f k a j ne = go (eqk k j)
+    where
+      go : (d : Dec (k ≡ j)) → put d a (f j) ≡ f j
+      go (yes p) = absurd (ne p)
+      go (no q) = refl
+
+abbrev pub ask : {A : Type 0} → Bool → A → A → A
+ask true a b = a
+ask false a b = b
+
+pub true_or_not : (b : Bool) → (b ≡ true) ⊎ ¬ (b ≡ true)
+true_or_not true = inl refl
+true_or_not false = inr false≢true
+
+mod _ {X : Type 0} {D : X → Type 0} (eqx : Discrete X) (L : (x : X) → Domain (D x)) where
+  abbrev pub Env : Type 0
+  Env = (x : X) → D x
+
+  abbrev pub Vars : Type 0
+  Vars = X → Bool
+
+  -- `infl v` lists the unknowns whose evaluation read `v`.
+  abbrev pub Infl : Type 0
+  Infl = X → List X
+
+  abbrev pub Le : (x : X) → D x → D x → Type 0
+  Le x a b = (L x).leq a b ≡ true
+
+  abbrev pub LeEnv : Env → Env → Type 0
+  LeEnv σ τ = (v : X) → Le v (σ v) (τ v)
+
+  abbrev pub val : {A : Type 0} → Tree X D A → Env → A
+  val (answer a) σ = a
+  val (query y g) σ = val (g (σ y)) σ
+  val (side y d t) σ = val t σ
+
+  -- `dep t σ v`: evaluating `t` under `σ` queries `v`.
+  abbrev pub dep : {A : Type 0} → Tree X D A → Env → X → Type 0
+  dep (answer a) σ v = ⊥
+  dep (query y g) σ v = (y ≡ v) ⊎ dep (g (σ y)) σ v
+  dep (side y d t) σ v = dep t σ v
+
+  -- `Covers t σ τ`: every contribution that `t` makes under `σ` is below `τ`.
+  abbrev pub Covers : {A : Type 0} → Tree X D A → Env → Env → Type 0
+  Covers (answer a) σ τ = Unit {0}
+  Covers (query y g) σ τ = Covers (g (σ y)) σ τ
+  Covers (side y d t) σ τ = Le y d (τ y) × Covers t σ τ
+
+  abbrev Same : {A : Type 0} → Tree X D A → Env → Env → Type 0
+  Same t σ τ = (v : X) → dep t σ v → σ v ≡ τ v
+
+  val_agree : {A : Type 0} (σ τ : Env) (t : Tree X D A) → Same t σ τ → val t σ ≡ val t τ
+  val_agree σ τ (answer a) h = refl
+  val_agree σ τ (query y g) h =
+    val_agree σ τ (g (σ y)) (λ v p. h v (inr p)) ∙ ap (λ a. val (g a) τ) (h y (inl refl))
+  val_agree σ τ (side y d t) h = val_agree σ τ t h
+
+  dep_agree : {A : Type 0} (σ τ : Env) (t : Tree X D A) → Same t σ τ
+    → (v : X) → dep t τ v → dep t σ v
+  dep_agree σ τ (answer a) h v p = p
+  dep_agree σ τ (query y g) h v (inl p) = inl p
+  dep_agree σ τ (query y g) h v (inr p) =
+    inr (dep_agree σ τ (g (σ y)) (λ w q. h w (inr q)) v
+      (subst (λ a. dep (g a) τ v) (sym (h y (inl refl))) p))
+  dep_agree σ τ (side y d t) h v p = dep_agree σ τ t h v p
+
+  covers_agree : {A : Type 0} (σ τ : Env) (t : Tree X D A) → Same t σ τ → LeEnv σ τ
+    → Covers t σ σ → Covers t τ τ
+  covers_agree σ τ (answer a) h le p = p
+  covers_agree σ τ (query y g) h le p =
+    subst (λ a. Covers (g a) τ τ) (h y (inl refl))
+      (covers_agree σ τ (g (σ y)) (λ w q. h w (inr q)) le p)
+  covers_agree σ τ (side y d t) h le (p, q) =
+    ((L y).leq_trans d (σ y) (τ y) p (le y), covers_agree σ τ t h le q)
+
+  pub record St : Type 0 where
+    pub infl : Infl
+    pub stabl : Vars
+    pub env : Env
+
+  abbrev pub mk : Infl → Vars → Env → St
+  mk i s σ = record { infl = i; stabl = s; env = σ }
+
+  abbrev pub Destab : Type 0
+  Destab = X → Infl → Vars → Option (Infl × Vars)
+
+  unfoldable pub destab_iter : Destab → List X → Infl → Vars → Option (Infl × Vars)
+  destab_iter ds [] i s = some (i, s)
+  destab_iter ds (x ∷ xs) i s =
+    bind (ds x i (upd eqx s x false)) (λ r. destab_iter ds xs (r.0) (r.1))
+
+  unfoldable pub destab : ℕ → Destab
+  destab zero v i s = none
+  destab (suc n) v i s = destab_iter (destab n) (i v) (upd eqx i v []) s
+
+  -- What destabilizing does: it takes `hit` and all that it influences out of `stabl`.
+  pub record Cut (hit : X → Type 0) (i : Infl) (s : Vars) (r : Infl × Vars) : Type 0 where
+    pub sub : (u : X) → r.1 u ≡ true → s u ≡ true
+    pub shrink : (w : X) (u : X) → Mem u (r.0 w) → Mem u (i w)
+    pub keep : (w : X) (u : X) → Mem u (i w) → r.1 u ≡ true → Mem u (r.0 w)
+    pub gone : (u : X) → hit u → ¬ (r.1 u ≡ true)
+    pub dead : (z : X) → s z ≡ true → ¬ (r.1 z ≡ true) → (u : X) → ¬ Mem u (r.0 z)
+
+  abbrev pub DestabOk : Destab → Type 0
+  DestabOk ds = (v : X) (i : Infl) (s : Vars) (r : Infl × Vars) → ds v i s ≡ some r
+    → Cut (λ u. Mem u (i v)) i s r × ((u : X) → ¬ Mem u (r.0 v))
+
+  kept : (s : Vars) (x u : X) → upd eqx s x false u ≡ true → (s u ≡ true) × ¬ (x ≡ u)
+  kept s x u p = (sym (upd_other eqx s x false u ne) ∙ p, ne)
+    where
+      ne : ¬ (x ≡ u)
+      ne e = false≢true (sym (upd_same eqx s x false) ∙ ap (upd eqx s x false) e ∙ p)
+
+  join_cuts : (x : X) (xs : List X) (i : Infl) (s : Vars) (a r : Infl × Vars)
+    → Cut (λ u. Mem u (i x)) i (upd eqx s x false) a × ((u : X) → ¬ Mem u (a.0 x))
+    → Cut (λ u. Mem u xs) (a.0) (a.1) r → Cut (λ u. Mem u (x ∷ xs)) i s r
+  join_cuts x xs i s a r (k, own) l = record
+    { sub = λ u p. (kept s x u (k.sub u (l.sub u p))).0
+    ; shrink = λ w u p. k.shrink w u (l.shrink w u p)
+    ; keep = λ w u p q. l.keep w u (k.keep w u p (l.sub u q)) q
+    ; gone = gone'
+    ; dead = λ z p q u. dead' z p q u (true_or_not (a.1 z)) (eqx x z) }
+    where
+      gone' : (u : X) → Mem u (x ∷ xs) → ¬ (r.1 u ≡ true)
+      gone' u (inl p) q = (kept s x u (k.sub u (l.sub u q))).1 p
+      gone' u (inr p) q = l.gone u p q
+      dead' : (z : X) → s z ≡ true → ¬ (r.1 z ≡ true) → (u : X)
+        → (a.1 z ≡ true) ⊎ ¬ (a.1 z ≡ true) → Dec (x ≡ z) → ¬ Mem u (r.0 z)
+      dead' z p q u (inl h) _ m = l.dead z h q u m
+      dead' z p q u (inr h) (yes eq) m =
+        own u (subst (λ w. Mem u (a.0 w)) (sym eq) (l.shrink z u m))
+      dead' z p q u (inr h) (no ne) m =
+        k.dead z (upd_other eqx s x false z ne ∙ p) h u (l.shrink z u m)
+
+  destab_iter_ok : (ds : Destab) → DestabOk ds → (xs : List X) (i : Infl) (s : Vars)
+    (r : Infl × Vars) → destab_iter ds xs i s ≡ some r → Cut (λ u. Mem u xs) i s r
+  unfolding destab_iter
+  destab_iter_ok ds ok [] i s r e = subst (Cut (λ _. ⊥) i s) (some_inj.0 e) (record
+    { sub = λ u p. p; shrink = λ w u p. p; keep = λ w u p _. p; gone = λ u p _. p
+    ; dead = λ z p q. absurd (q p) })
+  destab_iter_ok ds ok (x ∷ xs) i s r e =
+    let s' : Vars = upd eqx s x false in
+    let b = bind_some (ds x i s') (λ a. destab_iter ds xs (a.0) (a.1)) r e in
+    join_cuts x xs i s (b.0) r (ok x i s' (b.0) (b.1))
+      (destab_iter_ok ds ok xs (b.0.0) (b.0.1) r (b.2))
+
+  pub destab_ok : (n : ℕ) → DestabOk (destab n)
+  unfolding destab
+  destab_ok zero v i s r e = absurd (none-ne-some r e)
+  destab_ok (suc n) v i s r e =
+    wrap (destab_iter_ok (destab n) (destab_ok n) (i v) (upd eqx i v []) s r e)
+    where
+      undrop : (w : X) (u : X) → Dec (v ≡ w) → Mem u (upd eqx i v [] w) → Mem u (i w)
+      undrop w u (yes p) m =
+        absurd (subst (Mem u) (ap (upd eqx i v []) (sym p) ∙ upd_same eqx i v []) m)
+      undrop w u (no q) m = subst (Mem u) (upd_other eqx i v [] w q) m
+      wrap : Cut (λ u. Mem u (i v)) (upd eqx i v []) s r
+        → Cut (λ u. Mem u (i v)) i s r × ((u : X) → ¬ Mem u (r.0 v))
+      wrap k =
+        ( record
+          { sub = k.sub
+          ; shrink = λ w u p. undrop w u (eqx v w) (k.shrink w u p)
+          ; keep = λ w u p q. k.keep w u (drop w u p q (eqx v w)) q
+          ; gone = k.gone
+          ; dead = k.dead }
+        , λ u p. subst (Mem u) (upd_same eqx i v []) (k.shrink v u p) )
+        where
+          drop : (w : X) (u : X) → Mem u (i w) → r.1 u ≡ true → Dec (v ≡ w)
+            → Mem u (upd eqx i v [] w)
+          drop w u m q (yes p) = absurd (k.gone u (subst (λ a. Mem u (i a)) (sym p) m) q)
+          drop w u m q (no ne) = subst (Mem u) (sym (upd_other eqx i v [] w ne)) m
+
+  mod _ (T : (x : X) → Tree X D (D x)) where
+    abbrev pub Res : X → Type 0
+    Res x = Option (D x × St)
+
+    abbrev pub Iter : Type 0
+    Iter = Vars → (x : X) → St → Res x
+
+    abbrev pub note : St → X → X → St
+    note st v x = mk (upd eqx (st.infl) v (x ∷ st.infl v)) (st.stabl) (st.env)
+
+    -- The state after `k` is widened by `d` and its readers are destabilized.
+    abbrev pub raised : St → (k : X) → D k → Infl × Vars → St
+    raised st k d r = mk (r.0) (r.1) (set eqx (st.env) k ((L k).widen (st.env k) d))
+
+    unfoldable pub eval : {A : Type 0} → ((y : X) → St → Res y) → Destab → Tree X D A → St
+      → Option (A × St)
+    eval q ds (answer a) st = some (a, st)
+    eval q ds (query y g) st = bind (q y st) (λ r. eval q ds (g (r.0)) (r.1))
+    eval q ds (side y d t) st =
+      ask ((L y).leq d (st.env y)) (eval q ds t st)
+        (bind (ds y (st.infl) (st.stabl)) (λ r. eval q ds t (raised st y d r)))
+
+    -- `c` is the set of called unknowns. Each call restores it, so it is an argument, not state.
+    unfoldable pub ask_for : Iter → Vars → X → (y : X) → St → Res y
+    ask_for it c x y st =
+      bind (ask (c y) (some (st.env y, st)) (it (upd eqx c y true) y st))
+        (λ r. some (r.0, note (r.1) y x))
+
+    unfoldable pub repeat : Iter → Destab → ℕ → Iter
+    repeat it ds zero c x st = none
+    repeat it ds (suc m) c x st =
+      bind (eval (ask_for it c x) ds (T x) (mk (st.infl) (upd eqx (st.stabl) x true) (st.env)))
+        (λ r. ask (r.1.stabl x) (some r) (repeat it ds m c x (r.1)))
+
+    -- `none` means that the fuel ran out.
+    unfoldable pub iterate : ℕ → Iter
+    iterate zero c x st = none
+    iterate (suc n) c x st =
+      ask (st.stabl x) (some (st.env x, st))
+        (bind (repeat (iterate n) (destab n) n c x st) (λ r.
+          ask ((L x).leq (r.0) (r.1.env x)) (some (r.1.env x, r.1))
+            (bind (destab n x (r.1.infl) (r.1.stabl)) (λ p.
+              iterate n c x (raised (r.1) x (r.0) p)))))
+
+    abbrev pub start : St
+    start = mk (λ _. []) (λ _. false) (λ x. (L x).bot)
+
+    unfoldable pub solve : ℕ → X → Option (Vars × Env)
+    solve n x =
+      bind (iterate n (upd eqx (λ _. false) x true) x start) (λ r. some (r.1.stabl, r.1.env))
+
+    -- Invariant ---------------------------------------------------------------------------------
+
+    abbrev Cov : Vars → Vars → X → Type 0
+    Cov s c u = (s u ≡ true) ⊎ (c u ≡ true)
+
+    abbrev Recorded : {A : Type 0} → X → Tree X D A → St → Type 0
+    Recorded x t st = (v : X) → dep t (st.env) v → Mem x (st.infl v)
+
+    -- What holds of a finished `u`, if its value is about to become `τ u`.
+    abbrev Fine : St → Env → X → Type 0
+    Fine st τ u = Recorded u (T u) st × Le u (val (T u) (st.env)) (τ u)
+      × Covers (T u) (st.env) (st.env)
+
+    abbrev Closed : Vars → St → Type 0
+    Closed c st = (v u : X) → Mem u (st.infl v) → Cov (st.stabl) c v
+
+    abbrev Ready : Vars → St → Env → Type 0
+    Ready c st τ = ((u : X) → st.stabl u ≡ true → ¬ (c u ≡ true) → Fine st τ u) × Closed c st
+
+    abbrev Inv : Vars → St → Type 0
+    Inv c st = Ready c st (st.env)
+
+    -- If a called unknown is still stable afterwards, nothing that it has read has changed.
+    abbrev Frame : Vars → St → St → Type 0
+    Frame c st st' = (x : X) → c x ≡ true → st'.stabl x ≡ true → (st.stabl x ≡ true)
+      × ((v : X) → Mem x (st.infl v) → Mem x (st'.infl v) × (st.env v ≡ st'.env v))
+
+    abbrev Step : Vars → St → St → Type 0
+    Step c st st' = Inv c st' × Frame c st st' × LeEnv (st.env) (st'.env)
+
+    le_refl : (σ : Env) → LeEnv σ σ
+    le_refl σ v = (L v).leq_refl (σ v)
+
+    le_trans : (ρ σ τ : Env) → LeEnv ρ σ → LeEnv σ τ → LeEnv ρ τ
+    le_trans ρ σ τ p q v = (L v).leq_trans (ρ v) (σ v) (τ v) (p v) (q v)
+
+    frame_refl : (c : Vars) (st : St) → Frame c st st
+    frame_refl c st x p q = (q, λ v m. (m, refl))
+
+    frame_trans : (c : Vars) (a b d : St) → Frame c a b → Frame c b d → Frame c a d
+    frame_trans c a b d f g x p q =
+      let h = g x p q in
+      let k = f x p (h.0) in
+      (k.0, λ v m. let i = k.1 v m in let j = h.1 v (i.0) in (j.0, i.1 ∙ j.1))
+
+    step_trans : (c : Vars) (a b d : St) → Frame c a b → LeEnv (a.env) (b.env) → Step c b d
+      → Step c a d
+    step_trans c a b d f l (i, g, m) =
+      (i, frame_trans c a b d f g, le_trans (a.env) (b.env) (d.env) l m)
+
+    le_raised : (st : St) (k : X) (d : D k) (r : Infl × Vars)
+      → LeEnv (st.env) ((raised st k d r).env)
+    le_raised st k d r v = go (eqx k v)
+      where
+        τ : Env
+        τ = set eqx (st.env) k ((L k).widen (st.env k) d)
+        go : Dec (k ≡ v) → Le v (st.env v) (τ v)
+        go (yes p) = subst (λ w. Le w (st.env w) (τ w)) p
+          (subst (Le k (st.env k)) (sym (set_same eqx (st.env) k _)) ((L k).widen_old (st.env k) d))
+        go (no q) = subst (Le v (st.env v)) (sym (set_other eqx (st.env) k _ v q))
+          ((L v).leq_refl (st.env v))
+
+    raised_at : (st : St) (k : X) (d : D k) (r : Infl × Vars) → Le k d ((raised st k d r).env k)
+    raised_at st k d r =
+      subst (Le k d) (sym (set_same eqx (st.env) k _)) ((L k).widen_new (st.env k) d)
+
+    raise_inv : (c : Vars) (st : St) (k : X) (d : D k) (r : Infl × Vars)
+      → Cut (λ u. Mem u (st.infl k)) (st.infl) (st.stabl) r
+      → Ready c st ((raised st k d r).env) → Inv c (raised st k d r)
+    raise_inv c st k d r cut (fine, closed) = (fine', closed')
+      where
+        τ : Env
+        τ = (raised st k d r).env
+        fine' : (u : X) → r.1 u ≡ true → ¬ (c u ≡ true) → Fine (raised st k d r) τ u
+        fine' u p q =
+          let f = fine u (cut.sub u p) q in
+          let same : Same (T u) (st.env) τ = λ v dv. sym (set_other eqx (st.env) k _ v
+                (λ e. cut.gone u (subst (λ w. Mem u (st.infl w)) (sym e) (f.0 v dv)) p)) in
+          ( λ v dv. cut.keep v u (f.0 v (dep_agree (st.env) τ (T u) same v dv)) p
+          , subst (λ a. Le u a (τ u)) (val_agree (st.env) τ (T u) same) (f.1)
+          , covers_agree (st.env) τ (T u) same (le_raised st k d r) (f.2) )
+        still : (v u : X) → Mem u (r.0 v) → Cov (st.stabl) c v → Cov (r.1) c v
+        still v u m (inr p) = inr p
+        still v u m (inl p) = go (true_or_not (r.1 v))
+          where
+            go : (r.1 v ≡ true) ⊎ ¬ (r.1 v ≡ true) → Cov (r.1) c v
+            go (inl h) = inl h
+            go (inr h) = absurd (cut.dead v p h u m)
+        closed' : Closed c (raised st k d r)
+        closed' v u m = still v u m (closed v u (cut.shrink v u m))
+
+    raise_frame : (c : Vars) (st : St) (k : X) (d : D k) (r : Infl × Vars)
+      → Cut (λ u. Mem u (st.infl k)) (st.infl) (st.stabl) r → Frame c st (raised st k d r)
+    raise_frame c st k d r cut x p q =
+      ( cut.sub x q
+      , λ v m. (cut.keep v x m q, sym (set_other eqx (st.env) k _ v
+          (λ e. cut.gone x (subst (λ w. Mem x (st.infl w)) (sym e) m) q))) )
+
+    note_mem : (st : St) (v x w u : X) → Mem u (st.infl w) → Mem u ((note st v x).infl w)
+    note_mem st v x w u m = go (eqx v w)
+      where
+        i : Infl
+        i = upd eqx (st.infl) v (x ∷ st.infl v)
+        go : Dec (v ≡ w) → Mem u (i w)
+        go (yes p) = subst (λ z. Mem u (i z)) p (subst (Mem u) (sym (upd_same eqx (st.infl) v _))
+          (inr (subst (λ z. Mem u (st.infl z)) (sym p) m)))
+        go (no q) = subst (Mem u) (sym (upd_other eqx (st.infl) v _ w q)) m
+
+    note_here : (st : St) (v x : X) → Mem x ((note st v x).infl v)
+    note_here st v x = subst (Mem x) (sym (upd_same eqx (st.infl) v (x ∷ st.infl v))) (inl refl)
+
+    note_step : (c : Vars) (st : St) (v x : X) → Cov (st.stabl) c v → Inv c st
+      → Step c st (note st v x)
+    note_step c st v x cv (fine, closed) =
+      ( ( λ u p q. let f = fine u p q in (λ w dw. note_mem st v x w u (f.0 w dw), f.1, f.2)
+        , λ w u m. go w u m (eqx v w) )
+      , λ u p q. (q, λ w m. (note_mem st v x w u m, refl))
+      , le_refl (st.env) )
+      where
+        go : (w u : X) → Mem u ((note st v x).infl w) → Dec (v ≡ w) → Cov (st.stabl) c w
+        go w u m (yes p) = subst (Cov (st.stabl) c) p cv
+        go w u m (no q) = closed w u (subst (Mem u) (upd_other eqx (st.infl) v _ w q) m)
+
+    -- Correctness of the four functions ---------------------------------------------------------
+
+    abbrev Done : {A : Type 0} → X → Tree X D A → A × St → Type 0
+    Done x t r = Recorded x t (r.1) × (val t (r.1.env) ≡ r.0) × Covers t (r.1.env) (r.1.env)
+
+    abbrev EvalOk : {A : Type 0} → Vars → X → Tree X D A → St → A × St → Type 0
+    EvalOk c x t st r = Step c st (r.1) × (r.1.stabl x ≡ true → Done x t r)
+
+    abbrev QueryOk : Vars → X → (y : X) → St → D y × St → Type 0
+    QueryOk c x y st r = Step c st (r.1) × Mem x (r.1.infl y) × (r.1.env y ≡ r.0)
+
+    abbrev IterateOk : Iter → Type 0
+    IterateOk it = (c : Vars) (x : X) (st : St) (r : D x × St) → c x ≡ false → Inv c st
+      → it (upd eqx c x true) x st ≡ some r
+      → Step c st (r.1) × (r.1.stabl x ≡ true) × (r.1.env x ≡ r.0)
+
+    recorded_query : {A : Type 0} (x y : X) (g : D y → Tree X D A) (st : St) (a : D y)
+      → a ≡ st.env y → Mem x (st.infl y) → Recorded x (g a) st → Recorded x (query y g) st
+    recorded_query x y g st a e m h v (inl p) = subst (λ z. Mem x (st.infl z)) p m
+    recorded_query x y g st a e m h v (inr p) = h v (subst (λ z. dep (g z) (st.env) v) (sym e) p)
+
+    eval_ok : {A : Type 0} (c : Vars) (x : X) → c x ≡ true
+      → (q : (y : X) → St → Res y)
+      → ((y : X) (st : St) (r : D y × St) → Inv c st → q y st ≡ some r → QueryOk c x y st r)
+      → (ds : Destab) → DestabOk ds
+      → (t : Tree X D A) (st : St) (r : A × St) → Inv c st → eval q ds t st ≡ some r
+      → EvalOk c x t st r
+    unfolding eval
+    eval_ok c x cx q hq ds hd (answer a) st r inv e =
+      subst (EvalOk c x (answer a) st) (some_inj.0 e)
+        ((inv, frame_refl c st, le_refl (st.env)), λ p. (λ v dv. absurd dv, refl, tt))
+    eval_ok c x cx q hq ds hd (query y g) st r inv e =
+      let b = bind_some (q y st) (λ a. eval q ds (g (a.0)) (a.1)) r e in
+      let a = b.0 in
+      let h = hq y st a inv (b.1) in
+      let k = eval_ok c x cx q hq ds hd (g (a.0)) (a.1) r (h.0.0) (b.2) in
+      ( step_trans c st (a.1) (r.1) (h.0.1) (h.0.2) (k.0)
+      , λ p.
+          let f = (k.0.1 x cx p).1 y (h.1) in
+          let w = k.1 p in
+          let s : a.0 ≡ r.1.env y = sym (h.2) ∙ f.1 in
+          ( recorded_query x y g (r.1) (a.0) s (f.0) (w.0)
+          , ap (λ z. val (g z) (r.1.env)) (sym s) ∙ w.1
+          , subst (λ z. Covers (g z) (r.1.env) (r.1.env)) s (w.2) ) )
+    eval_ok {A = A} c x cx q hq ds hd (side y d t) st r inv e =
+      go ((L y).leq d (st.env y)) refl e (λ e'. eval_ok c x cx q hq ds hd t st r inv e')
+        (λ p i e'. eval_ok c x cx q hq ds hd t (raised st y d p) r i e')
+      where
+        next : Infl × Vars → Option (A × St)
+        next p = eval q ds t (raised st y d p)
+        finish : (st' : St) → Frame c st st' → LeEnv (st.env) (st'.env) → Le y d (st'.env y)
+          → EvalOk c x t st' r → EvalOk c x (side y d t) st r
+        finish st' f l le (s, w) =
+          ( step_trans c st st' (r.1) f l s
+          , λ p. let z = w p in
+              (z.0, z.1, ((L y).leq_trans d (st'.env y) (r.1.env y) le (s.2 y), z.2)) )
+        go : (b : Bool) → (L y).leq d (st.env y) ≡ b
+          → ask b (eval q ds t st) (bind (ds y (st.infl) (st.stabl)) next) ≡ some r
+          → (eval q ds t st ≡ some r → EvalOk c x t st r)
+          → ((p : Infl × Vars) → Inv c (raised st y d p) → next p ≡ some r
+            → EvalOk c x t (raised st y d p) r)
+          → EvalOk c x (side y d t) st r
+        go true le e' ih _ = finish st (frame_refl c st) (le_refl (st.env)) le (ih e')
+        go false _ e' _ ih =
+          let b = bind_some (ds y (st.infl) (st.stabl)) next r e' in
+          let p = b.0 in
+          let cut = (hd y (st.infl) (st.stabl) p (b.1)).0 in
+          let up = le_raised st y d p in
+          let ready : Ready c st ((raised st y d p).env) =
+            ( λ u s n. let f = inv.0 u s n in
+                (f.0, (L u).leq_trans _ (st.env u) _ (f.1) (up u), f.2)
+            , inv.1 ) in
+          finish (raised st y d p) (raise_frame c st y d p cut) up (raised_at st y d p)
+            (ih p (raise_inv c st y d p cut ready) (b.2))
+
+    called_more : (c : Vars) (x u : X) → c u ≡ true → upd eqx c x true u ≡ true
+    called_more c x u p = go (eqx x u)
+      where
+        go : Dec (x ≡ u) → upd eqx c x true u ≡ true
+        go (yes q) = subst (λ v. upd eqx c x true v ≡ true) q (upd_same eqx c x true)
+        go (no q) = upd_other eqx c x true u q ∙ p
+
+    inv_more : (c : Vars) (x : X) (st : St) → Inv c st → Inv (upd eqx c x true) st
+    inv_more c x st (fine, closed) =
+      (λ u p q. fine u p (λ h. q (called_more c x u h)), λ v u m. go v (closed v u m))
+      where
+        go : (v : X) → Cov (st.stabl) c v → Cov (st.stabl) (upd eqx c x true) v
+        go v (inl p) = inl p
+        go v (inr p) = inr (called_more c x v p)
+
+    frame_less : (c : Vars) (x : X) (a b : St) → Frame (upd eqx c x true) a b → Frame c a b
+    frame_less c x a b f u p = f u (called_more c x u p)
+
+    -- A query of `y` while `x` is evaluated.
+    ask_for_ok : (it : Iter) → IterateOk it → (c : Vars) (x y : X) (st : St) (r : D y × St)
+      → Inv c st → ask_for it c x y st ≡ some r → QueryOk c x y st r
+    unfolding ask_for
+    ask_for_ok it hit c x y st r inv e =
+      subst (QueryOk c x y st) (some_inj.0 (b.2)) (wrap (got (c y) refl (b.1)))
+      where
+        b : (a : D y × St)
+          × (ask (c y) (some (st.env y, st)) (it (upd eqx c y true) y st) ≡ some a)
+          × (some (a.0, note (a.1) y x) ≡ some r)
+        b = bind_some (ask (c y) (some (st.env y, st)) (it (upd eqx c y true) y st))
+          (λ a. some (a.0, note (a.1) y x)) r e
+        Got : D y × St → Type 0
+        Got a = Step c st (a.1) × Cov (a.1.stabl) c y × (a.1.env y ≡ a.0)
+        got : (h : Bool) → c y ≡ h
+          → ask h (some (st.env y, st)) (it (upd eqx c y true) y st) ≡ some (b.0) → Got (b.0)
+        got true p e' = subst Got (some_inj.0 e')
+          ((inv, frame_refl c st, le_refl (st.env)), inr p, refl)
+        got false p e' = let h = hit c y st (b.0) p inv e' in (h.0, inl (h.1), h.2)
+        wrap : Got (b.0) → QueryOk c x y st (b.0.0, note (b.0.1) y x)
+        wrap (s, cv, v) =
+          ( step_trans c st (b.0.1) (note (b.0.1) y x) (s.1) (s.2) (note_step c (b.0.1) y x cv (s.0))
+          , note_here (b.0.1) y x, v )
+
+    abbrev RepeatOk : Vars → (x : X) → St → D x × St → Type 0
+    RepeatOk c x st r = Inv (upd eqx c x true) (r.1) × Frame c st (r.1)
+      × LeEnv (st.env) (r.1.env) × (r.1.stabl x ≡ true) × Done x (T x) r
+
+    abbrev enter : X → St → St
+    enter x st = mk (st.infl) (upd eqx (st.stabl) x true) (st.env)
+
+    enter_inv : (c : Vars) (x : X) (st : St) → c x ≡ true → Inv c st → Inv c (enter x st)
+    enter_inv c x st cx (fine, closed) = (λ u p q. go u p q (eqx x u), λ v u m. more v (closed v u m))
+      where
+        go : (u : X) → upd eqx (st.stabl) x true u ≡ true → ¬ (c u ≡ true) → Dec (x ≡ u)
+          → Fine (enter x st) (st.env) u
+        go u p q (yes e) = absurd (q (sym (ap c e) ∙ cx))
+        go u p q (no n) = fine u (sym (upd_other eqx (st.stabl) x true u n) ∙ p) q
+        more : (v : X) → Cov (st.stabl) c v → Cov (upd eqx (st.stabl) x true) c v
+        more v (inl p) = inl (called_more (st.stabl) x v p)
+        more v (inr p) = inr p
+
+    enter_frame : (c : Vars) (x : X) (st : St) → c x ≡ false → Frame c st (enter x st)
+    enter_frame c x st cx u p q =
+      ( sym (upd_other eqx (st.stabl) x true u (λ e. false≢true (sym cx ∙ ap c e ∙ p))) ∙ q
+      , λ v m. (m, refl) )
+
+    repeat_ok : (it : Iter) → IterateOk it → (ds : Destab) → DestabOk ds → (m : ℕ)
+      (c : Vars) (x : X) (st : St) (r : D x × St) → c x ≡ false → Inv (upd eqx c x true) st
+      → repeat it ds m (upd eqx c x true) x st ≡ some r → RepeatOk c x st r
+    unfolding repeat
+    repeat_ok it hit ds hd zero c x st r cx inv e = absurd (none-ne-some r e)
+    repeat_ok it hit ds hd (suc m) c x st r cx inv e =
+      let c' : Vars = upd eqx c x true in
+      let b = bind_some (eval (ask_for it c' x) ds (T x) (enter x st))
+        (λ a. ask (a.1.stabl x) (some a) (repeat it ds m c' x (a.1))) r e in
+      let a = b.0 in
+      let cx' : c' x ≡ true = upd_same eqx c x true in
+      let h = eval_ok c' x cx' (ask_for it c' x) (λ y s q. ask_for_ok it hit c' x y s q) ds hd
+        (T x) (enter x st) a (enter_inv c' x st cx' inv) (b.1) in
+      let f : Frame c st (a.1) = frame_trans c st (enter x st) (a.1) (enter_frame c x st cx)
+        (frame_less c x (enter x st) (a.1) (h.0.1)) in
+      go a h f (a.1.stabl x) refl (b.2) (repeat_ok it hit ds hd m c x (a.1) r cx (h.0.0))
+      where
+        go : (a : D x × St) → EvalOk (upd eqx c x true) x (T x) (enter x st) a → Frame c st (a.1)
+          → (k : Bool) → a.1.stabl x ≡ k
+          → ask k (some a) (repeat it ds m (upd eqx c x true) x (a.1)) ≡ some r
+          → (repeat it ds m (upd eqx c x true) x (a.1) ≡ some r → RepeatOk c x (a.1) r)
+          → RepeatOk c x st r
+        go a h f true p e' ih = subst (RepeatOk c x st) (some_inj.0 e')
+          (h.0.0, f, h.0.2, p, h.1 p)
+        go a h f false p e' ih =
+          let k = ih e' in
+          ( k.0, frame_trans c st (a.1) (r.1) f (k.1)
+          , le_trans (st.env) (a.1.env) (r.1.env) (h.0.2) (k.2), k.3, k.4 )
+
+    -- `x` returns: it is no longer called, so it has to be fine itself.
+    return_ready : (c : Vars) (x : X) (st : St) (τ : Env) → Inv (upd eqx c x true) st
+      → st.stabl x ≡ true → Fine st τ x → LeEnv (st.env) τ → Ready c st τ
+    return_ready c x st τ (fine, closed) sx fx up =
+      (λ u p q. go u p q (eqx x u), λ v u m. cov v (eqx x v) (closed v u m))
+      where
+        go : (u : X) → st.stabl u ≡ true → ¬ (c u ≡ true) → Dec (x ≡ u) → Fine st τ u
+        go u p q (yes e) = subst (Fine st τ) e fx
+        go u p q (no n) =
+          let f = fine u p (λ h. q (sym (upd_other eqx c x true u n) ∙ h)) in
+          (f.0, (L u).leq_trans _ (st.env u) (τ u) (f.1) (up u), f.2)
+        cov : (v : X) → Dec (x ≡ v) → Cov (st.stabl) (upd eqx c x true) v → Cov (st.stabl) c v
+        cov v (yes e) _ = inl (subst (λ z. st.stabl z ≡ true) e sx)
+        cov v (no n) (inl p) = inl p
+        cov v (no n) (inr p) = inr (sym (upd_other eqx c x true v n) ∙ p)
+
+    abbrev Solved : Vars → (x : X) → St → D x × St → Type 0
+    Solved c x st r = Step c st (r.1) × (r.1.stabl x ≡ true) × (r.1.env x ≡ r.0)
+
+    abbrev check : ℕ → Vars → (x : X) → D x × St → Res x
+    check n c x a = ask ((L x).leq (a.0) (a.1.env x)) (some (a.1.env x, a.1))
+      (bind (destab n x (a.1.infl) (a.1.stabl)) (λ p. iterate n c x (raised (a.1) x (a.0) p)))
+
+    check_ok : (n : ℕ) → IterateOk (iterate n) → (c : Vars) (x : X) (st : St) (a r : D x × St)
+      → c x ≡ false → RepeatOk c x st a
+      → (k : Bool) → (L x).leq (a.0) (a.1.env x) ≡ k
+      → ask k (some (a.1.env x, a.1)) (bind (destab n x (a.1.infl) (a.1.stabl))
+          (λ p. iterate n (upd eqx c x true) x (raised (a.1) x (a.0) p))) ≡ some r
+      → Solved c x st r
+    check_ok n ih c x st a r cx (inv, f, up, sx, dn) true le e =
+      subst (Solved c x st) (some_inj.0 e)
+        ( ( return_ready c x (a.1) (a.1.env) inv sx
+              (dn.0, subst (λ z. Le x z (a.1.env x)) (sym (dn.1)) le, dn.2) (le_refl (a.1.env))
+          , f, up )
+        , sx, refl )
+    check_ok n ih c x st a r cx (inv, f, up, sx, dn) false _ e =
+      let b = bind_some (destab n x (a.1.infl) (a.1.stabl))
+        (λ p. iterate n (upd eqx c x true) x (raised (a.1) x (a.0) p)) r e in
+      let p = b.0 in
+      let st2 : St = raised (a.1) x (a.0) p in
+      let cut = (destab_ok n x (a.1.infl) (a.1.stabl) p (b.1)).0 in
+      let up2 = le_raised (a.1) x (a.0) p in
+      let ready = return_ready c x (a.1) (st2.env) inv sx
+        (dn.0, subst (λ z. Le x z (st2.env x)) (sym (dn.1)) (raised_at (a.1) x (a.0) p), dn.2) up2 in
+      let k = ih c x st2 r cx (raise_inv c (a.1) x (a.0) p cut ready) (b.2) in
+      ( step_trans c st (a.1) (r.1) f up
+          (step_trans c (a.1) st2 (r.1) (raise_frame c (a.1) x (a.0) p cut) up2 (k.0))
+      , k.1, k.2 )
+
+    iterate_step : (n : ℕ) → IterateOk (iterate n) → (c : Vars) (x : X) (st : St) (r : D x × St)
+      → c x ≡ false → Inv c st → (k : Bool) → st.stabl x ≡ k
+      → ask k (some (st.env x, st))
+          (bind (repeat (iterate n) (destab n) n (upd eqx c x true) x st) (check n (upd eqx c x true) x))
+        ≡ some r → Solved c x st r
+    iterate_step n ih c x st r cx inv true sx e =
+      subst (Solved c x st) (some_inj.0 e) ((inv, frame_refl c st, le_refl (st.env)), sx, refl)
+    iterate_step n ih c x st r cx inv false _ e =
+      let b = bind_some (repeat (iterate n) (destab n) n (upd eqx c x true) x st)
+        (check n (upd eqx c x true) x) r e in
+      check_ok n ih c x st (b.0) r cx
+        (repeat_ok (iterate n) ih (destab n) (destab_ok n) n c x st (b.0) cx (inv_more c x st inv)
+          (b.1))
+        ((L x).leq (b.0.0) (b.0.1.env x)) refl (b.2)
+
+    iterate_ok : (n : ℕ) → IterateOk (iterate n)
+    unfolding iterate
+    iterate_ok zero c x st r cx inv e = absurd (none-ne-some r e)
+    iterate_ok (suc n) c x st r cx inv e =
+      iterate_step n (iterate_ok n) c x st r cx inv (st.stabl x) refl e
+
+    -- `part_post_solution` of Basics_side.thy. `x` is solved, and every solved unknown reads only
+    -- solved ones, is above its right-hand side, and has all its contributions accounted for.
+    abbrev pub PartPostSolution : X → Env → Vars → Type 0
+    PartPostSolution x σ s = (s x ≡ true) × ((u : X) → s u ≡ true
+      → ((v : X) → dep (T u) σ v → s v ≡ true) × Le u (val (T u) σ) (σ u) × Covers (T u) σ σ)
+
+    pub partial_solution : (n : ℕ) (x : X) (s : Vars) (σ : Env)
+      → solve n x ≡ some (s, σ) → PartPostSolution x σ s
+    unfolding solve
+    partial_solution n x s σ e =
+      let b = bind_some (iterate n (upd eqx (λ _. false) x true) x start)
+        (λ r. some (r.1.stabl, r.1.env)) (s, σ) e in
+      let k = iterate_ok n (λ _. false) x start (b.0) refl
+        (λ u p q. absurd (false≢true p), λ v u m. absurd m) (b.1) in
+      subst (λ z. PartPostSolution x (z.1) (z.0)) (some_inj.0 (b.2))
+        ( k.1
+        , λ u p.
+            let f = k.0.0.0 u p false≢true in
+            (λ v dv. solid (b.0.1.stabl v) (k.0.0.1 v u (f.0 v dv)), f.1, f.2) )
+      where
+        solid : (h : Bool) → (h ≡ true) ⊎ (false ≡ true) → h ≡ true
+        solid h (inl p) = p
+        solid h (inr p) = absurd (false≢true p)
+
+    -- Termination -------------------------------------------------------------------------------
+
+    -- `R` holds all that solving can reach: only these need to be finite in number.
+    abbrev pub Within : {A : Type 0} → List X → Tree X D A → Type 0
+    Within R (answer a) = Unit {0}
+    Within R (query y g) = Mem y R × ((a : D y) → Within R (g a))
+    Within R (side y d t) = Mem y R × Within R t
+
+    drop_shrinks : (i : Infl) (v w u : X) → Mem u (upd eqx i v [] w) → Mem u (i w)
+    drop_shrinks i v w u m = go (eqx v w)
+      where
+        go : Dec (v ≡ w) → Mem u (i w)
+        go (yes p) = absurd (subst (Mem u) (ap (upd eqx i v []) (sym p) ∙ upd_same eqx i v []) m)
+        go (no q) = subst (Mem u) (upd_other eqx i v [] w q) m
+
+    abbrev size : List X → ℕ
+    size [] = zero
+    size (x ∷ xs) = suc zero
+
+    size_le : (a b : List X) → ((u : X) → Mem u a → Mem u b) → size a ≤ size b
+    size_le [] [] h = nat_refl zero
+    size_le [] (x ∷ b) h = le_step (nat_refl zero)
+    size_le (x ∷ a) [] h = absurd (h x (inl refl))
+    size_le (x ∷ a) (y ∷ b) h = nat_refl (suc zero)
+
+    abbrev bit : Bool → ℕ
+    bit true = zero
+    bit false = suc zero
+
+    mod _ (R : List X) (height : (x : X) → D x → ℕ)
+        (lowers : (x : X) (a b : D x) → (L x).leq b a ≡ false
+          → height x ((L x).widen a b) < height x a)
+        (within : (x : X) → Mem x R → Within R (T x)) where
+      abbrev Supp : Infl → Type 0
+      Supp i = (v u : X) → Mem u (i v) → Mem v R
+
+      abbrev filled : Infl → ℕ
+      filled i = total R (λ v. size (i v))
+
+      filled_le : (i j : Infl) → ((w u : X) → Mem u (j w) → Mem u (i w)) → filled j ≤ filled i
+      filled_le i j h = total_le R (λ v. size (j v)) (λ v. size (i v)) (λ v. size_le (j v) (i v) (h v))
+
+      abbrev CutOf : X → Infl → Vars → Infl × Vars → Type 0
+      CutOf v i s r = Cut (λ u. Mem u (i v)) i s r
+
+      abbrev DestabSettles : ℕ → Type 0
+      DestabSettles k = (v : X) (i : Infl) (s : Vars) → filled i < k → Supp i
+        → Settles (λ n. destab n v i s) (CutOf v i s)
+
+      destab_iter_settles : (k : ℕ) → DestabSettles k → (xs : List X) (i : Infl) (s : Vars)
+        → filled i < k → Supp i → Settles (λ n. destab_iter (destab n) xs i s) (λ _. Unit {0})
+      unfolding destab_iter
+      destab_iter_settles k ih [] i s l sp =
+        settle_now (λ n. some (i, s)) (λ _. Unit {0}) (i, s) (λ n. refl) tt
+      destab_iter_settles k ih (x ∷ xs) i s l sp =
+        settle_bind (λ n. destab n x i (upd eqx s x false))
+          (λ n r. destab_iter (destab n) xs (r.0) (r.1)) (CutOf x i (upd eqx s x false))
+          (λ _. Unit {0}) (ih x i (upd eqx s x false) l sp)
+          (λ a cut. destab_iter_settles k ih xs (a.0) (a.1)
+            (lt_of_le_of_lt (filled_le i (a.0) cut.shrink) l) (λ v u m. sp v u (cut.shrink v u m)))
+
+      -- Every nested call empties one more entry of `infl`.
+      destab_settles : (k : ℕ) → DestabSettles k
+      unfolding destab destab_iter
+      destab_settles zero v i s l sp = absurd (not-suc-le-zero l)
+      destab_settles (suc k) v i s l sp = cut (settle_suc body (λ n. destab n v i s) (λ _. Unit {0})
+          (λ n. refl) (go (i v) refl (destab_iter_settles k (destab_settles k))))
+        where
+          i' : Infl
+          i' = upd eqx i v []
+          body : ℕ → Option (Infl × Vars)
+          body n = destab_iter (destab n) (i v) i' s
+          cut : Settles (λ n. destab n v i s) (λ _. Unit {0}) → Settles (λ n. destab n v i s) (CutOf v i s)
+          cut (m, r, _, e) = (m, r, (destab_ok m v i s r (e m (nat_refl m))).0, e)
+          go : (xs : List X) → i v ≡ xs
+            → ((xs : List X) (i : Infl) (s : Vars) → filled i < k → Supp i
+              → Settles (λ n. destab_iter (destab n) xs i s) (λ _. Unit {0}))
+            → Settles body (λ _. Unit {0})
+          go [] p ih = settle_now body (λ _. Unit {0}) (i', s)
+            (λ n. ap (λ xs. destab_iter (destab n) xs i' s) p) tt
+          go (x ∷ xs) p ih = ih (i v) i' s (lt_of_lt_of_le less (le_of_suc-le-suc l))
+              (λ w u m. sp w u (drop_shrinks i v w u m))
+            where
+              less : filled i' < filled i
+              less = total_lt R (λ w. size (i' w)) (λ w. size (i w)) v
+                (λ w. size_le (i' w) (i w) (drop_shrinks i v w))
+                (sp v x (subst (Mem x) (sym p) (inl refl)))
+                (subst (λ z. size z < size (i v)) (sym (upd_same eqx i v []))
+                  (subst (λ z. zero < size z) (sym p) (nat_refl (suc zero))))
+
+      abbrev energy : Env → ℕ
+      energy σ = total R (λ v. height v (σ v))
+
+      abbrev free : Vars → ℕ
+      free c = total R (λ v. bit (c v))
+
+      free_lt : (c : Vars) (y : X) → c y ≡ false → Mem y R → free (upd eqx c y true) < free c
+      free_lt c y p m = total_lt R (λ v. bit (c' v)) (λ v. bit (c v)) y (λ v. le v (eqx y v)) m
+          (subst (λ z. bit z < bit (c y)) (sym (upd_same eqx c y true))
+            (subst (λ z. zero < bit z) (sym p) (nat_refl (suc zero))))
+        where
+          c' : Vars
+          c' = upd eqx c y true
+          zero_le : (b : Bool) → zero ≤ bit b
+          zero_le true = nat_refl zero
+          zero_le false = le_step (nat_refl zero)
+          le : (v : X) → Dec (y ≡ v) → bit (c' v) ≤ bit (c v)
+          le v (yes q) = subst (λ z. bit z ≤ bit (c v))
+            (sym (ap c' (sym q) ∙ upd_same eqx c y true)) (zero_le (c v))
+          le v (no q) = subst (λ z. bit z ≤ bit (c v)) (sym (upd_other eqx c y true v q))
+            (nat_refl (bit (c v)))
+
+      raise_lowers : (σ : Env) (k : X) (d : D k) → Mem k R → (L k).leq d (σ k) ≡ false
+        → energy (set eqx σ k ((L k).widen (σ k) d)) < energy σ
+      raise_lowers σ k d m p =
+          total_lt R (λ v. height v (τ v)) (λ v. height v (σ v)) k (λ v. le v (eqx k v)) m at_k
+        where
+          τ : Env
+          τ = set eqx σ k ((L k).widen (σ k) d)
+          at_k : height k (τ k) < height k (σ k)
+          at_k = subst (λ z. height k z < height k (σ k)) (sym (set_same eqx σ k _))
+            (lowers k (σ k) d p)
+          le : (v : X) → Dec (k ≡ v) → height v (τ v) ≤ height v (σ v)
+          le v (yes q) = subst (λ w. height w (τ w) ≤ height w (σ w)) q (le_of_lt at_k)
+          le v (no q) = subst (λ z. height v z ≤ height v (σ v)) (sym (set_other eqx σ k _ v q))
+            (nat_refl (height v (σ v)))
+
+      abbrev Sub : Vars → Vars → Type 0
+      Sub s s' = (u : X) → s u ≡ true → s' u ≡ true
+
+      -- Either some value rose, or nothing that was stable has been destabilized.
+      abbrev Prog : St → St → Type 0
+      Prog a b = Supp (b.infl) × ((energy (b.env) < energy (a.env))
+        ⊎ ((energy (b.env) ≤ energy (a.env)) × Sub (a.stabl) (b.stabl)))
+
+      prog_le : (a b : St) → Prog a b → energy (b.env) ≤ energy (a.env)
+      prog_le a b (_, inl l) = le_of_lt l
+      prog_le a b (_, inr l) = l.0
+
+      prog_refl : (a : St) → Supp (a.infl) → Prog a a
+      prog_refl a sp = (sp, inr (nat_refl (energy (a.env)), λ u p. p))
+
+      prog_trans : (a b d : St) → Prog a b → Prog b d → Prog a d
+      prog_trans a b d (_, inl l) q = (q.0, inl (lt_of_le_of_lt (prog_le b d q) l))
+      prog_trans a b d (_, inr l) (sp, inl k) = (sp, inl (lt_of_lt_of_le k (l.0)))
+      prog_trans a b d (_, inr l) (sp, inr k) =
+        (sp, inr (nat_trans (k.0) (l.0), λ u p. k.1 u (l.1 u p)))
+
+      prog_note : (st : St) (y x : X) → Mem y R → Supp (st.infl) → Prog st (note st y x)
+      prog_note st y x my sp =
+        (λ v u m. go v u m (eqx y v), inr (nat_refl (energy (st.env)), λ u p. p))
+        where
+          go : (v u : X) → Mem u ((note st y x).infl v) → Dec (y ≡ v) → Mem v R
+          go v u m (yes p) = subst (λ z. Mem z R) p my
+          go v u m (no q) = sp v u (subst (Mem u) (upd_other eqx (st.infl) y _ v q) m)
+
+      prog_raised : (st : St) (k : X) (d : D k) (r : Infl × Vars) → Mem k R → Supp (st.infl)
+        → (L k).leq d (st.env k) ≡ false → CutOf k (st.infl) (st.stabl) r → Prog st (raised st k d r)
+      prog_raised st k d r m sp p cut =
+        (λ v u h. sp v u (cut.shrink v u h), inl (raise_lowers (st.env) k d m p))
+
+      below : (a b : St) (h : ℕ) → Prog a b → energy (a.env) < h → energy (b.env) < h
+      below a b h p l = lt_of_le_of_lt (prog_le a b p) l
+
+      destab_from : (k : X) (st : St) → Supp (st.infl)
+        → Settles (λ n. destab n k (st.infl) (st.stabl)) (CutOf k (st.infl) (st.stabl))
+      destab_from k st sp =
+        destab_settles (suc (filled (st.infl))) k (st.infl) (st.stabl) (nat_refl (suc (filled (st.infl)))) sp
+
+      -- `h` bounds the energy, `k` the number of unknowns that can still be called.
+      abbrev IterateSettles : ℕ → ℕ → Type 0
+      IterateSettles h k = (c : Vars) (x : X) (st : St) → Mem x R → energy (st.env) < h → free c < k
+        → Supp (st.infl) → Settles (λ n. iterate n c x st) (λ r. Prog st (r.1))
+
+      abbrev RepeatSettles : ℕ → ℕ → Type 0
+      RepeatSettles h k = (c : Vars) (x : X) (st : St) → Mem x R → energy (st.env) < h → free c < k
+        → Supp (st.infl) → Settles₂ (λ n m. repeat (iterate n) (destab n) m c x st) (λ r. Prog st (r.1))
+
+      ask_for_settles : (h k : ℕ) → IterateSettles h k → (c : Vars) (x y : X) (st : St) → Mem y R
+        → energy (st.env) < h → free c < suc k → Supp (st.infl)
+        → Settles (λ n. ask_for (iterate n) c x y st) (λ r. Prog st (r.1))
+      unfolding ask_for
+      ask_for_settles h k ih c x y st my le lf sp =
+          settle_bind (λ n. ask (c y) (some (st.env y, st)) (iterate n (upd eqx c y true) y st))
+            (λ n r. some (r.0, note (r.1) y x)) (λ r. Prog st (r.1)) (λ r. Prog st (r.1))
+            (go (c y) refl)
+            (λ a p. settle_now (λ n. some (a.0, note (a.1) y x)) (λ r. Prog st (r.1))
+              (a.0, note (a.1) y x) (λ n. refl)
+              (prog_trans st (a.1) (note (a.1) y x) p (prog_note (a.1) y x my (p.0))))
+        where
+          go : (b : Bool) → c y ≡ b
+            → Settles (λ n. ask b (some (st.env y, st)) (iterate n (upd eqx c y true) y st))
+              (λ r. Prog st (r.1))
+          go true p = settle_now (λ n. some (st.env y, st)) (λ r. Prog st (r.1)) (st.env y, st)
+            (λ n. refl) (prog_refl st sp)
+          go false p = ih (upd eqx c y true) y st my le
+            (lt_of_lt_of_le (free_lt c y p my) (le_of_suc-le-suc lf)) sp
+
+      eval_settles : {A : Type 0} (h : ℕ) (c : Vars) (x : X)
+        → ((y : X) (st : St) → Mem y R → energy (st.env) < h → Supp (st.infl)
+          → Settles (λ n. ask_for (iterate n) c x y st) (λ r. Prog st (r.1)))
+        → (t : Tree X D A) (st : St) → Within R t → energy (st.env) < h → Supp (st.infl)
+        → Settles (λ n. eval (ask_for (iterate n) c x) (destab n) t st) (λ r. Prog st (r.1))
+      unfolding eval
+      eval_settles h c x hq (answer a) st w le sp =
+        settle_now (λ n. some (a, st)) (λ r. Prog st (r.1)) (a, st) (λ n. refl) (prog_refl st sp)
+      eval_settles h c x hq (query y g) st w le sp =
+        settle_bind (λ n. ask_for (iterate n) c x y st)
+          (λ n r. eval (ask_for (iterate n) c x) (destab n) (g (r.0)) (r.1))
+          (λ r. Prog st (r.1)) (λ r. Prog st (r.1)) (hq y st (w.0) le sp)
+          (λ a p. settle_weaken (λ n. eval (ask_for (iterate n) c x) (destab n) (g (a.0)) (a.1))
+            (λ r. Prog (a.1) (r.1)) (λ r. Prog st (r.1))
+            (eval_settles h c x hq (g (a.0)) (a.1) (w.1 (a.0)) (below st (a.1) h p le) (p.0))
+            (λ r q. prog_trans st (a.1) (r.1) p q))
+      eval_settles {A = A} h c x hq (side y d t) st w le sp =
+        go ((L y).leq d (st.env y)) refl (λ st' l s. eval_settles h c x hq t st' (w.1) l s)
+        where
+          rest : ℕ → St → Option (A × St)
+          rest n st' = eval (ask_for (iterate n) c x) (destab n) t st'
+          go : (b : Bool) → (L y).leq d (st.env y) ≡ b
+            → ((st' : St) → energy (st'.env) < h → Supp (st'.infl)
+              → Settles (λ n. rest n st') (λ r. Prog st' (r.1)))
+            → Settles (λ n. ask b (rest n st)
+                (bind (destab n y (st.infl) (st.stabl)) (λ p. rest n (raised st y d p))))
+              (λ r. Prog st (r.1))
+          go true p ih = ih st le sp
+          go false p ih =
+            settle_bind (λ n. destab n y (st.infl) (st.stabl)) (λ n p. rest n (raised st y d p))
+              (CutOf y (st.infl) (st.stabl)) (λ r. Prog st (r.1)) (destab_from y st sp)
+              (λ a cut.
+                let q = prog_raised st y d a (w.0) sp p cut in
+                settle_weaken (λ n. rest n (raised st y d a)) (λ r. Prog (raised st y d a) (r.1))
+                  (λ r. Prog st (r.1)) (ih (raised st y d a) (below st (raised st y d a) h q le) (q.0))
+                  (λ r z. prog_trans st (raised st y d a) (r.1) q z))
+
+      prog_enter : (x : X) (st : St) → Supp (st.infl) → Prog st (enter x st)
+      prog_enter x st sp =
+        (sp, inr (nat_refl (energy (st.env)), λ u p. called_more (st.stabl) x u p))
+
+      -- `x` was stable when its evaluation began. If it no longer is, some value rose meanwhile.
+      repeat_settles : (h k : ℕ) → RepeatSettles h (suc k) → IterateSettles (suc h) k
+        → RepeatSettles (suc h) (suc k)
+      unfolding repeat
+      repeat_settles h k lower ih c x st mx le lf sp =
+          settle_loop (λ n. eval (ask_for (iterate n) c x) (destab n) (T x) (enter x st))
+            (λ n m. repeat (iterate n) (destab n) m c x st) next
+            (λ r. Prog (enter x st) (r.1)) (λ r. Prog st (r.1)) (λ n m. refl)
+            (eval_settles (suc h) c x
+              (λ y st' my l s. ask_for_settles (suc h) k ih c x y st' my l lf s)
+              (T x) (enter x st) (within x mx) le sp)
+            (λ a p. go a p (a.1.stabl x) refl)
+        where
+          next : ℕ → ℕ → D x × St → Res x
+          next n m r = ask (r.1.stabl x) (some r) (repeat (iterate n) (destab n) m c x (r.1))
+          go : (a : D x × St) → Prog (enter x st) (a.1) → (b : Bool) → a.1.stabl x ≡ b
+            → Settles₂ (λ n m. ask b (some a) (repeat (iterate n) (destab n) m c x (a.1)))
+              (λ r. Prog st (r.1))
+          go a p true _ = settle_now₂ (λ n m. some a) (λ r. Prog st (r.1)) a (λ n m. refl)
+            (prog_trans st (enter x st) (a.1) (prog_enter x st sp) p)
+          go a (s, inr q) false e =
+            absurd (false≢true (sym e ∙ q.1 x (upd_same eqx (st.stabl) x true)))
+          go a (s, inl q) false e =
+            let z = lower c x (a.1) mx (lt_of_lt_of_le q (le_of_suc-le-suc le)) lf s in
+            (z.0, z.1, prog_trans st (a.1) (z.1.1) (s, inl q) (z.2), z.3)
+
+      iterate_settles : (h k : ℕ) → IterateSettles h (suc k) → RepeatSettles (suc h) (suc k)
+        → IterateSettles (suc h) (suc k)
+      unfolding iterate
+      iterate_settles h k lower rep c x st mx le lf sp =
+          settle_suc (λ n. body n (st.stabl x)) (λ n. iterate n c x st) (λ r. Prog st (r.1))
+            (λ n. refl) (go (st.stabl x))
+        where
+          body : ℕ → Bool → Res x
+          body n b = ask b (some (st.env x, st))
+            (bind (repeat (iterate n) (destab n) n c x st) (check n c x))
+          after : (a : D x × St) → Prog st (a.1) → (b : Bool) → (L x).leq (a.0) (a.1.env x) ≡ b
+            → Settles (λ n. ask b (some (a.1.env x, a.1))
+                (bind (destab n x (a.1.infl) (a.1.stabl)) (λ p. iterate n c x (raised (a.1) x (a.0) p))))
+              (λ r. Prog st (r.1))
+          after a p true _ = settle_now (λ n. some (a.1.env x, a.1)) (λ r. Prog st (r.1))
+            (a.1.env x, a.1) (λ n. refl) p
+          after a p false e =
+            settle_bind (λ n. destab n x (a.1.infl) (a.1.stabl))
+              (λ n p. iterate n c x (raised (a.1) x (a.0) p)) (CutOf x (a.1.infl) (a.1.stabl))
+              (λ r. Prog st (r.1)) (destab_from x (a.1) (p.0))
+              (λ z cut.
+                let st2 : St = raised (a.1) x (a.0) z in
+                let q = prog_raised (a.1) x (a.0) z mx (p.0) e cut in
+                let l : energy (st2.env) < h = lt_of_lt_of_le (raise_lowers (a.1.env) x (a.0) mx e)
+                  (nat_trans (prog_le st (a.1) p) (le_of_suc-le-suc le)) in
+                settle_weaken (λ n. iterate n c x st2) (λ r. Prog st2 (r.1)) (λ r. Prog st (r.1))
+                  (lower c x st2 mx l lf (q.0))
+                  (λ r w. prog_trans st (a.1) (r.1) p (prog_trans (a.1) st2 (r.1) q w)))
+          go : (b : Bool) → Settles (λ n. body n b) (λ r. Prog st (r.1))
+          go true = settle_now (λ n. some (st.env x, st)) (λ r. Prog st (r.1)) (st.env x, st)
+            (λ n. refl) (prog_refl st sp)
+          go false = settle_bind (λ n. repeat (iterate n) (destab n) n c x st) (λ n. check n c x)
+            (λ r. Prog st (r.1)) (λ r. Prog st (r.1))
+            (settle_diagonal (λ n m. repeat (iterate n) (destab n) m c x st) (λ r. Prog st (r.1))
+              (rep c x st mx le lf sp))
+            (λ a p. after a p ((L x).leq (a.0) (a.1.env x)) refl)
+
+      abbrev Both : ℕ → ℕ → Type 0
+      Both h k = IterateSettles h k × RepeatSettles h k
+
+      fewer_free : (h : ℕ) → ((k : ℕ) → Both h k) → (k : ℕ) → Both (suc h) k
+      fewer_free h lower zero =
+        ( λ c x st mx le lf sp. absurd (not-suc-le-zero lf)
+        , λ c x st mx le lf sp. absurd (not-suc-le-zero lf) )
+      fewer_free h lower (suc k) =
+        let rep = repeat_settles h k ((lower (suc k)).1) ((fewer_free h lower k).0) in
+        (iterate_settles h k ((lower (suc k)).0) rep, rep)
+
+      all_settle : (h k : ℕ) → Both h k
+      all_settle zero k =
+        ( λ c x st mx le lf sp. absurd (not-suc-le-zero le)
+        , λ c x st mx le lf sp. absurd (not-suc-le-zero le) )
+      all_settle (suc h) k = fewer_free h (all_settle h) k
+
+      -- The solver terminates, and then `s` and `σ` are a partial post-solution.
+      pub total_correctness : (x : X) → Mem x R → (n : ℕ) × (s : Vars) × (σ : Env)
+        × ((m : ℕ) → n ≤ m → solve m x ≡ some (s, σ)) × PartPostSolution x σ s
+      unfolding solve
+      total_correctness x mx =
+        let c : Vars = upd eqx (λ _. false) x true in
+        let z = (all_settle (suc (energy (start.env))) (suc (free c))).0 c x start mx
+          (nat_refl (suc (energy (start.env)))) (nat_refl (suc (free c))) (λ v u m. absurd m) in
+        let e : (m : ℕ) → z.0 ≤ m → solve m x ≡ some (z.1.1.stabl, z.1.1.env) =
+          λ m l. ap (λ w. bind w (λ r. some (r.1.stabl, r.1.env))) (z.3 m l) in
+        ( z.0, z.1.1.stabl, z.1.1.env, e
+        , partial_solution (z.0) x (z.1.1.stabl) (z.1.1.env) (e (z.0) (nat_refl (z.0))) )
