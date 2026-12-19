@@ -1,0 +1,7 @@
+"""Builds src/*.rt with Rattle, which `pixi run -e rattle bootstrap` puts at the path below."""
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = ".rattle/src/rattle",
+)

@@ -7,6 +7,7 @@ const path = require("node:path");
 const assert = require("node:assert/strict");
 const Sys = require("../site/system.js");
 const examples = require("../site/examples.js");
+const { randomSystems, largeSystems } = require("./systems.js");
 const root = path.join(__dirname, "..");
 
 const results = (text) => {
@@ -41,26 +42,6 @@ for (const [text, line, message] of refused) {
 }
 console.log(`ok    ${refused.length} mistakes are refused`);
 
-// A fixed seed, so that a failure can be repeated.
-let seed = 20261219;
-const random = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };
-const pick = (xs) => xs[random(xs.length)];
-
-function randomSystem(kind) {
-  const n = 2 + random(6), name = () => `x${random(n)}`;
-  const literal = kind === "interval"
-    ? () => { const a = random(12); return pick(["empty", `${a}`, `[${a},${a + random(8)}]`, `[${a},inf]`]); }
-    : () => pick(["empty", "all", "{p}", "{q}", "{p,r}", "{q,r}"]);
-  const ops = kind === "interval" ? ["|", "|", "&", "+"] : ["|", "&", "-"];
-  const expr = (d) => d === 0 || random(4) === 0 ? pick([literal, name, name])() : `(${expr(d - 1)} ${pick(ops)} ${expr(d - 1)})`;
-  const lines = [kind === "interval" ? "domain interval" : `domain ${kind} {p, q, r}`];
-  for (let i = 0; i < n; i++) {
-    lines.push(`x${i} = ${expr(2)}`);
-    for (let k = random(3); k > 0; k--) lines.push(`  ${name()} += ${expr(1)}`);
-  }
-  return lines.concat(`solve ${name()}`).join("\n");
-}
-
 // The same system as AnTT reads it, and the result as AnTT prints it.
 function inAntt(system) {
   const index = new Map(system.unknowns.map((u, i) => [u.name, i])), sets = system.domain !== "interval";
@@ -73,8 +54,7 @@ function inAntt(system) {
   return { call: `answers ${sets ? `${system.domain}s` : "interval"} (${equations}) ${system.unknowns.length} 60 ${index.get(system.goal)}`, value };
 }
 
-const rounds = 150, systems = [];
-for (let i = 0; i < rounds; i++) systems.push(randomSystem(["interval", "may", "must"][i % 3]));
+const rounds = 150, systems = randomSystems(rounds);
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "td-site-"));
 try {
   fs.cpSync(path.join(root, "src"), path.join(scratch, "src"), { recursive: true });
@@ -135,15 +115,10 @@ sets = ${of(true).map((c) => `${c.call} ∷\n  `).join("")}[]
 console.log(`ok    ${rounds} random systems: AnTT and the JavaScript agree on every value`);
 
 // Systems at the size limit have to finish. A long chain is the deepest, and a dense one the busiest.
-const n = Sys.LIMITS.unknowns, range = [...Array(n).keys()];
-const large = {
-  chain: ["domain interval", "x0 = 0", ...range.slice(1).map((i) => `x${i} = x${i - 1} + 1`)],
-  ring: ["domain interval", ...range.map((i) => `x${i} = 0 | x${(i + 1) % n} + 1`)],
-  dense: ["domain may {a,b,c,d,e,f,g,h}", ...range.map((i) => `x${i} = {${"abcdefgh"[i % 8]}} | ${range.filter((j) => j % 6 === i % 6 || j === (i + 1) % n).map((j) => `x${j}`).join(" | ")}`)],
-};
-for (const [name, lines] of Object.entries(large)) {
+const n = Sys.LIMITS.unknowns;
+for (const [name, text] of Object.entries(largeSystems(n))) {
   const start = performance.now();
-  results(lines.join("\n"));
+  results(text);
   const ms = Math.round(performance.now() - start);
   assert.ok(ms < 10000, `${name} took ${ms} ms`);
   console.log(`ok    ${name} of ${n} unknowns: ${ms} ms`);

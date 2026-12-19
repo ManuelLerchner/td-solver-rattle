@@ -4,8 +4,12 @@ channels = ["conda-forge"]
 platforms = ["osx-arm64", "linux-64"]
 
 [dependencies]
+c-compiler = "*"
+git = "*"
 nodejs = ">=22"
 python = ">=3.12"
+# AnTT names a nightly Rust, but uses nothing that a stable one of that version lacks.
+rust = ">=1.99"
 
 [tasks]
 setup = { cmd = "bash toolchain/antt.sh", description = "Build the proof checker, AnTT: about 10 minutes, once" }

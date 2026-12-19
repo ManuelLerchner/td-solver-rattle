@@ -1,0 +1,89 @@
+-- Intervals as src/domains.rt has them, where `none` is infinity, and their laws.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌^◌
+from Rattle.solver.types use Common, Empty, Hull, Plus, Range, domains-Interval as Interval, domains-IntervalOp as IntervalOp
+from native.Bool use leb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+from td.Side use Domain
+
+abbrev pub upper_leq : Option ℕ → Option ℕ → Bool
+upper_leq a none = true
+upper_leq none (some b) = false
+upper_leq (some a) (some b) = leb a b
+
+abbrev pub leq : Interval → Interval → Bool
+leq Empty y = true
+leq (Range a b) Empty = false
+leq (Range a b) (Range c d) = leb c a && upper_leq b d
+
+abbrev pub widen : Interval → Interval → Interval
+widen Empty y = y
+widen (Range a b) Empty = Range a b
+widen (Range a b) (Range c d) = Range (cond (leb a c) a 0) (cond (upper_leq d b) b none)
+
+pub upper_refl : (a : Option ℕ) → upper_leq a a ≡ true
+upper_refl none = refl
+upper_refl (some a) = grind_qf
+
+pub upper_trans : (a b c : Option ℕ) → upper_leq a b ≡ true → upper_leq b c ≡ true → upper_leq a c ≡ true
+upper_trans a b none p q = refl
+upper_trans a none (some c) p q = grind_qf
+upper_trans none (some b) (some c) p q = p
+upper_trans (some a) (some b) (some c) p q = grind_qf
+
+pub leq_refl : (a : Interval) → leq a a ≡ true
+leq_refl Empty = refl
+leq_refl (Range a b) = grind_qf (upper_refl b)
+
+pub trans : (a b c : Interval) → leq a b ≡ true → leq b c ≡ true → leq a c ≡ true
+trans Empty b c p q = refl
+trans (Range a b) Empty c p q = grind_qf
+trans (Range a b) (Range c d) Empty p q = q
+trans (Range a b) (Range c d) (Range e f) p q = grind_qf (upper_trans b d f)
+
+pub old : (a b : Interval) → leq a (widen a b) ≡ true
+old Empty b = refl
+old (Range a b) Empty = leq_refl (Range a b)
+old (Range a b) (Range c d) = grind_qf (upper_refl b)
+
+pub new : (a b : Interval) → leq b (widen a b) ≡ true
+new Empty b = leq_refl b
+new (Range a b) Empty = refl
+new (Range a b) (Range c d) = grind_qf (upper_refl b)
+
+abbrev pub interval : Domain Interval
+interval = record { bot = Empty; leq = leq; widen = widen; leq_refl = leq_refl; leq_trans = trans; widen_old = old; widen_new = new }
+
+abbrev pub hull : Interval → Interval → Interval
+hull Empty y = y
+hull (Range a b) Empty = Range a b
+hull (Range a b) (Range c d) = Range (cond (leb a c) a c) (cond (upper_leq b d) d b)
+
+abbrev pub common : Interval → Interval → Interval
+common Empty y = Empty
+common (Range a b) Empty = Empty
+common (Range a b) (Range c d) =
+  let low = cond (leb a c) c a in
+  let high = cond (upper_leq b d) b d in
+  cond (upper_leq (some low) high) (Range low high) Empty
+
+-- The largest `u64`. A bound that doesn't fit is rounded outwards.
+abbrev pub limit : ℕ
+limit = 2 ^ 64 - 1
+
+abbrev pub upper_plus : Option ℕ → Option ℕ → Option ℕ
+upper_plus none d = none
+upper_plus (some b) none = none
+upper_plus (some b) (some d) = cond (leb d (limit - b)) (some (b + d)) none
+
+abbrev pub plus : Interval → Interval → Interval
+plus Empty y = Empty
+plus (Range a b) Empty = Empty
+plus (Range a b) (Range c d) = Range (cond (leb c (limit - a)) (a + c) limit) (upper_plus b d)
+
+abbrev pub interval_op : IntervalOp → Interval → Interval → Interval
+interval_op Hull = hull
+interval_op Common = common
+interval_op Plus = plus

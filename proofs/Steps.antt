@@ -1,0 +1,45 @@
+-- Each round of a loop in src/solver.rt does one step of the check in src/Check.antt.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.solver.specs use Correct, Domain, all_fit, at, effects_fit, equation, fits, unknown
+from Rattle.solver.types use solver-Equation as Equation
+from native.List use drop, drop-eq-get_or-cons, length
+from std.Bool use Bool, false, not, true, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+use td.Check as check
+from td.Domains use both
+
+-- The model's lookup is an index with a default.
+pub at_index : {A : Type 0} (table : List A) (default : A) (x : ℕ)
+  → check.at table default (unknown x) ≡ at table default x
+at_index [] default x = refl
+at_index (a ∷ table) default zero = refl
+at_index (a ∷ table) default (suc x) = at_index table default x
+
+mod _ {D Op : Type 0} (L : Domain D) (apply : Op → D → D → D) where
+  -- `rest` are the equations after `u`.
+  pub round : (q : Equation D Op) (rest : List (Equation D Op)) (solved : List Bool) (values : List D) (u : ℕ)
+    → u < length solved
+    → (at solved false u ≡ true
+       → (fits L apply solved values (q.rhs) (at values (L.bot) u) ≡ true)
+         × (effects_fit L apply solved values (q.effects) ≡ true))
+    → all_fit L apply solved values (unknown (suc u)) rest (drop (suc u) solved) ≡ true
+    → all_fit L apply solved values (unknown u) (q ∷ rest) (drop u solved) ≡ true
+  round q rest solved values u inside here later =
+    subst (λ bs. all_fit L apply solved values (unknown u) (q ∷ rest) bs ≡ true)
+      (sym (drop-eq-get_or-cons solved u false inside))
+      (both _ _ (if_solved (at solved false u) λ e.
+          both _ _ (subst (λ v. fits L apply solved values (q.rhs) v ≡ true) (sym (at_index values (L.bot) u))
+              ((here e).0)) ((here e).1)) later)
+    where
+      if_solved : (b : Bool) {f : Bool} → (b ≡ true → f ≡ true) → (not b || f) ≡ true
+      if_solved true f = f refl
+      if_solved false f = refl
+
+  pub accepted : (qs : List (Equation D Op)) (goal : ℕ) (solved : List Bool) (values : List D)
+    → at solved false goal ≡ true → all_fit L apply solved values (unknown 0) qs solved ≡ true
+    → Correct L apply qs goal solved values
+  accepted qs goal solved values g p =
+    check.accepted L (map (equation L apply) qs) (unknown goal) solved values
+      (both _ _ (at_index solved false goal ∙ g) p)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the proof checker, AnTT, and puts it and its library into .toolchain/.
-# Needs git, a C compiler, and rustup, which fetches the Rust that AnTT pins.
+# Needs git, a C compiler and Rust 1.99, which `pixi run setup` brings along.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source toolchain/pins.sh

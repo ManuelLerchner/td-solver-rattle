@@ -1,0 +1,24 @@
+load("@rattle//bazel:antt.bzl", "antt_library")
+load("@rattle//bazel:proofs.bzl", "rattle_logic")
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The model and its proofs, src/*.antt. Rattle has its own copy of AnTT's library, so the project file differs.
+antt_library(
+    name = "td",
+    folder = "td",
+    project = "bazel-project.json",
+)
+
+rattle_logic(
+    name = "logic",
+    libraries = {":td": "td"},
+    visibility = ["//visibility:public"],
+)
+
+# src/*.rt, with specs/ and proofs/.
+rattle_library(
+    name = "solver",
+    logic = ":logic",
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)

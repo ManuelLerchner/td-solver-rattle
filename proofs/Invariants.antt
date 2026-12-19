@@ -1,0 +1,28 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌
+from Rattle.solver.crate.given use solver-accepts-given, solver-effects_fit-given
+from Rattle.solver.specs use all_fit, effects_fit, unknown
+from native.List use drop, length
+from std.Bool use true
+from std.Path use ◌≡◌
+
+-- What is left to check decides the result.
+abbrev pub solver-effects_fit {𝓁} : (g : _) → solver-effects_fit-given {𝓁, _} g
+solver-effects_fit g = record {
+  loop-effect = λ now.
+    effects_fit g.D-Domain.domain g.D-Domain.operation now.solved.now now.values.now now.effect-iterator
+      ≡ effects_fit g.D-Domain.domain g.D-Domain.operation now.solved.now now.values.now now.effects.now;
+}
+
+abbrev pub solver-accepts {𝓁} : (g : _) → solver-accepts-given {𝓁, _} g
+solver-accepts g = record {
+  loop-equation = λ now.
+    (length now.solved.now ≡ length now.equations.now)
+    × (now.u + length now.equation-iterator ≡ length now.equations.now)
+    × (all_fit g.D-Domain.domain g.D-Domain.operation now.solved.now now.values.now (unknown now.u)
+         now.equation-iterator (drop now.u now.solved.now) ≡ true
+       → all_fit g.D-Domain.domain g.D-Domain.operation now.solved.now now.values.now (unknown 0)
+           now.equations.now now.solved.now ≡ true);
+}
