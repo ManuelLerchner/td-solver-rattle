@@ -2,7 +2,7 @@
 
 A verified top-down solver for abstract interpretation, with side effects. Given a system of inequalities `σ x ⊒ rhs x σ`, it solves only the unknowns that the one you ask for depends on.
 
-The solver and its proofs are written in AnTT, the proof language of [Rattle](https://github.com/anthropics/rattle). They are meant to become the specification of an efficient implementation in Rattle, which doesn't exist yet. Today the solver runs inside AnTT's evaluator, which is fine for small examples and too slow for real analyses.
+The solver and its proofs are written in AnTT, the proof language of [Rattle](https://github.com/anthropics/rattle). They are meant to become the specification of an efficient implementation in Rattle, which doesn't exist yet. Today the solver runs inside AnTT's evaluator, or as generated JavaScript in the [playground](#playground). Both are for small examples, not for real analyses.
 
 ## Running it
 
@@ -22,12 +22,26 @@ some ((true, false), (true, false), (true, false), false)
 
 for the unknowns `main`, `entry`, `exit` and `reached`. A pair says whether the locks `a` and `b` are surely held. The last `false` says that the call isn't ruled out. To try your own system, edit `calls` in [`src/SideExample.antt`](src/SideExample.antt).
 
+## Playground
+
+```sh
+pixi run playground   # then open http://127.0.0.1:8000
+```
+
+Write a system of equations over intervals or sets, and the page solves it as you type. Everything runs in the browser.
+
+`toolchain/extract.py` generates the page's solver, `site/solver.js`, from the checked definitions in `src/Playground.antt`, and leaves out types and proofs. After a change to the solver, run `pixi run extract`. The extraction isn't verified. Additions, comparisons of numbers and table updates are written by hand in JavaScript, so that large systems don't run out of stack. Two checks guard this: the tests compare 150 random systems with AnTT's own evaluation, and the page evaluates every solved equation again before it shows a result.
+
+`.github/workflows/pages.yml` publishes `site/` to GitHub Pages from `main`.
+
 ## What is proved
 
 For the side-effecting solver, in [`src/Side.antt`](src/Side.antt):
 
 - **`partial_solution`**: if the solver returns, its result is a partial post-solution. The unknown you asked for is solved. Every solved unknown reads only solved unknowns, is above its right-hand side, and has all its side effects accounted for.
 - **`total_correctness`**: the solver returns, given a finite list of unknowns that is closed under reads and side effects, and a height for each domain that every strict widening step lowers.
+
+[`src/System.antt`](src/System.antt) carries both over to equations as the playground reads them: `correct` and `terminates` are about the expressions that you write. [`src/Domains.antt`](src/Domains.antt) has the intervals and sets, with the heights that termination needs.
 
 [`src/Solver.antt`](src/Solver.antt) has partial correctness for the plain solver, without side effects. [`src/Machine.antt`](src/Machine.antt) describes right-hand sides as state machines without closures, and proves that each step is one node of the trees that the solver uses. That is the form planned for Rattle.
 
@@ -40,6 +54,15 @@ This follows the Isabelle theories `TD_plain.thy` and `TD_side.thy` in `stilsche
 - **Values only grow.** An update widens the old value and never replaces it, so a contribution survives when its target is evaluated again.
 - **Any unknown can receive side effects**, including local ones. A global is an unknown whose right-hand side answers `bot`.
 - **Each unknown has its own value type.**
+
+## Publications
+
+- Baudouin Le Charlier, Pascal Van Hentenryck. [A Universal Top-Down Fixpoint Algorithm](https://cs.brown.edu/research/pubs/techreports/reports/CS-92-25.html). Technical report CS-92-25, Brown University, 1992. The original top-down solver.
+- Kalmer Apinis, Helmut Seidl, Vesal Vojdani. [Side-Effecting Constraint Systems: A Swiss Army Knife for Program Analysis](https://doi.org/10.1007/978-3-642-35182-2_12). APLAS 2012. Introduces side effects.
+- Helmut Seidl, Ralf Vogler. [Three improvements to the top-down solver](https://doi.org/10.1017/S0960129521000499). Mathematical Structures in Computer Science, 2021.
+- Yannick Stade, Sarah Tilscher, Helmut Seidl. [The Top-Down Solver Verified: Building Confidence in Static Analyzers](https://doi.org/10.1007/978-3-031-65627-9_15). CAV 2024. With an [Isabelle formalization](https://isa-afp.org/entries/Top_Down_Solver.html).
+- Sarah Tilscher, Alexandra Graß, Helmut Seidl. [Verifying a Solver for Mixed Flow-Sensitive Analyses](https://doi.org/10.1007/978-3-032-28079-4_3). NFM 2026.
+- Sarah Tilscher, Alexandra Graß, Helmut Seidl, Yannick Stade. [Proving Total Correctness of Top-Down Solvers with Widening and Narrowing](https://doi.org/10.1007/s10817-026-09756-x). Journal of Automated Reasoning, 2026.
 
 ## Limits
 
@@ -64,6 +87,8 @@ The full bootstrap hasn't been run from this repository yet. Only the download a
 | `src/Side.antt`, `src/SideExample.antt` | The side-effecting solver and its examples |
 | `src/Solver.antt`, `src/Example.antt` | The plain solver and its example |
 | `src/Machine.antt` | Right-hand sides without closures |
+| `src/Domains.antt`, `src/System.antt`, `src/Playground.antt` | Domains, equations as data, and what the playground runs |
+| `site/` | The playground. `solver.js` is generated |
 | `src/Count.antt` | Sums and fuel, for the termination proof |
 | `tests/run.sh` | All tests, as CI runs them |
 | `toolchain/` | Builds AnTT and Rattle at a pinned commit |
