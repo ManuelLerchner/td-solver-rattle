@@ -3,15 +3,26 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Top-down solver playground</title>
+<link rel="icon" href="logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<nav aria-label="Main">
+  <a class="home" href="./"><img src="logo.svg" alt="" width="28" height="28">TD solver</a>
+  <a href="#exact">Input and output</a>
+  <a href="#syntax">Syntax</a>
+  <a href="#proved">Proofs</a>
+  <a href="#publications">Publications</a>
+  <a class="source" href="https://github.com/ManuelLerchner/td-solver-rattle">
+    <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+    GitHub</a>
+</nav>
 <main>
 <header>
   <h1>Top-down solver playground</h1>
-  <p>Write a system of equations over an abstract domain. A solver extracted from a machine-checked proof computes a post-solution as you type.</p>
+  <p>Write a system of equations over an abstract domain. A solver extracted from a machine-checked proof computes a post-solution as you type. An equation can also have <strong class="side">side effects</strong>: with <code>+=</code> it contributes to other unknowns.</p>
 </header>
 
 <div class="bar">
@@ -32,21 +43,30 @@
     <h2 id="result-title">Result</h2>
     <p id="status" role="status"></p>
     <table id="result">
-      <thead><tr><th scope="col">Unknown</th><th scope="col">Value</th><th scope="col">Status</th></tr></thead>
+      <thead><tr><th scope="col">Unknown</th><th scope="col">Value</th><th scope="col">Status</th><th scope="col" class="side">Side effects from</th></tr></thead>
       <tbody></tbody>
     </table>
   </section>
 </div>
 
+<section id="exact">
+  <h2>What the solver receives and returns</h2>
+  <p>The same system after parsing, and the solver's raw answer, in the notation of AnTT. An unknown is its number, and the comments give its name. <span class="side">Side effects</span> are the <code>sides</code> of an equation: pairs of the unknown that receives one and its value. <span id="legend"></span></p>
+  <div class="panes">
+    <figure><figcaption id="input-title">Input</figcaption><pre id="input" tabindex="0" role="region" aria-labelledby="input-title"></pre></figure>
+    <figure><figcaption id="output-title">Output</figcaption><pre id="output" tabindex="0" role="region" aria-labelledby="output-title"></pre></figure>
+  </div>
+</section>
+
 <section class="text">
-  <h2>Syntax</h2>
+  <h2 id="syntax">Syntax</h2>
   <table class="syntax">
     <tbody>
       <tr><td><code>domain interval</code></td><td>Intervals of natural numbers. Values are <code>7</code>, <code>[0, 9]</code>, <code>[10, inf]</code> and <code>empty</code>.</td></tr>
       <tr><td><code>domain may {a, b}</code></td><td>Sets of what may hold. A result can be too large, never too small.</td></tr>
       <tr><td><code>domain must {a, b}</code></td><td>Sets of what surely holds. A result can be too small, never too large.</td></tr>
       <tr><td><code>x = y | [0, 9]</code></td><td>An equation. <code>|</code> is the union (for intervals, the smallest interval with both) and <code>&amp;</code> the intersection. Intervals also have <code>+</code>, and sets have <code>-</code> and <code>all</code>.</td></tr>
-      <tr><td><code>y += e</code></td><td>A side effect of the equation above it: solving that one also contributes <code>e</code> to <code>y</code>.</td></tr>
+      <tr><td><code class="side">y += e</code></td><td>A <span class="side">side effect</span> of the equation above it: solving that one also contributes <code>e</code> to <code>y</code>.</td></tr>
       <tr><td><code>solve x</code></td><td>The unknown to solve. Without this line it is the one of the last equation.</td></tr>
     </tbody>
   </table>
@@ -54,11 +74,11 @@
   <h2>What the solver does</h2>
   <p>It starts at the unknown you ask for and solves only what that one depends on. When a value changes, whatever read it is solved again. Every change is widened: in the interval domain, a bound that moves goes straight to 0 or ∞. An unknown that only receives side effects shows what has arrived, and its own equation isn't solved. There is no narrowing, so a bound that was lost this way doesn't come back.</p>
 
-  <h2>What is proved</h2>
+  <h2 id="proved">What is proved</h2>
   <p>The solver is written and verified in AnTT, the proof language of <a href="https://github.com/anthropics/rattle">Rattle</a>. For every system that you can write here, it is proved that the solver terminates, and that each solved unknown is above its right-hand side and has received all its side effects. It isn't proved that the result is the least one.</p>
   <p>The browser runs JavaScript that a script generates from the checked definitions. That script, the parser and this page are tested and not verified, so the page evaluates every solved equation again before it shows a result.</p>
 
-  <h2>Publications</h2>
+  <h2 id="publications">Publications</h2>
   <ul class="papers">
     <li><a href="https://cs.brown.edu/research/pubs/techreports/reports/CS-92-25.html">A Universal Top-Down Fixpoint Algorithm</a>. Baudouin Le Charlier, Pascal Van Hentenryck. Technical report, Brown University, 1992. The original top-down solver.</li>
     <li><a href="https://doi.org/10.1007/978-3-642-35182-2_12">Side-Effecting Constraint Systems: A Swiss Army Knife for Program Analysis</a>. Kalmer Apinis, Helmut Seidl, Vesal Vojdani. APLAS 2012. Introduces side effects.</li>

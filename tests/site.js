@@ -42,18 +42,6 @@ for (const [text, line, message] of refused) {
 }
 console.log(`ok    ${refused.length} mistakes are refused`);
 
-// The same system as AnTT reads it, and the result as AnTT prints it.
-function inAntt(system) {
-  const index = new Map(system.unknowns.map((u, i) => [u.name, i])), sets = system.domain !== "interval";
-  const value = (v) => sets ? `(${v[0]}, (${v[1]}, ${v[2]}))` : v === null ? "none" : `some (${v[0]}, ${v[1] === Infinity ? "none" : `some ${v[1]}`})`;
-  const op = sets ? { "|": "union", "&": "meet", "-": "minus" } : { "|": "hull", "&": "common", "+": "plus" };
-  const expr = (e) => "lit" in e ? `(lit (${value(e.lit)}))` : "var" in e ? `(var ${index.get(e.var)})` : `(app ${op[e.op]} ${expr(e.left)} ${expr(e.right)})`;
-  const list = (xs) => xs.map((x) => `${x} ∷ `).join("") + "[]";
-  const equations = list(system.unknowns.map((u) =>
-    `record { rhs = ${expr(u.rhs)}; sides = ${list(u.sides.map((s) => `(${index.get(s.to)}, ${expr(s.value)})`))} }`));
-  return { call: `answers ${sets ? `${system.domain}s` : "interval"} (${equations}) ${system.unknowns.length} 60 ${index.get(system.goal)}`, value };
-}
-
 const rounds = 150, systems = randomSystems(rounds);
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "td-site-"));
 try {
@@ -61,7 +49,7 @@ try {
   fs.copyFileSync(path.join(root, "antt-project.json"), path.join(scratch, "antt-project.json"));
   fs.symlinkSync(path.join(root, ".toolchain"), path.join(scratch, ".toolchain"));
   fs.appendFileSync(path.join(scratch, "src/Lib.antt"), "pub mod Random\n");
-  const parsed = systems.map(Sys.parse), calls = parsed.map(inAntt);
+  const parsed = systems.map(Sys.parse), calls = parsed.map((system) => Sys.input(system, 60));
   const of = (sets) => calls.filter((_, i) => (i % 3 !== 0) === sets);
   fs.writeFileSync(path.join(scratch, "src/Random.antt"), `
 from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
@@ -94,25 +82,25 @@ abbrev minus : Set → Set → Set
 minus = each (λ a b. a && not b)
 
 intervals : List (Option (List (Bool × Interval)))
-intervals = ${of(false).map((c) => `${c.call} ∷\n  `).join("")}[]
+intervals = ${of(false).map((c) => `${c}\n  ∷ `).join("")}[]
 
 sets : List (Option (List (Bool × Set)))
-sets = ${of(true).map((c) => `${c.call} ∷\n  `).join("")}[]
+sets = ${of(true).map((c) => `${c}\n  ∷ `).join("")}[]
 `);
   const antt = (name) => execFileSync(path.join(root, ".toolchain/antt"), ["nf", "--no-cache", "src/Random.antt", name],
     { cwd: scratch, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 26 });
   // AnTT prints numbers in unary.
-  const plain = (s) => s.replace(/[\s()]/g, "").replace(/((?:std\.Nat\.suc)*)std\.Nat\.zero/g, (_, sucs) => sucs.length / "std.Nat.suc".length);
+  const plain = (s) => s.replace(/--.*/g, "").replace(/[\s()]/g, "").replace(/((?:std\.Nat\.suc)*)std\.Nat\.zero/g, (_, sucs) => sucs.length / "std.Nat.suc".length);
   const printed = (sets) => parsed.map((system, i) => {
     if ((i % 3 !== 0) !== sets) return "";
-    return `some${Sys.solve(system).rows.map((r) => `${r.solved},${calls[i].value(r.value)}∷`).join("")}[]∷`;
+    return `${Sys.output(system, Sys.solve(system))}∷`;
   }).join("") + "[]";
   assert.equal(plain(printed(false)), plain(antt("intervals")));
   assert.equal(plain(printed(true)), plain(antt("sets")));
 } finally {
   fs.rmSync(scratch, { recursive: true });
 }
-console.log(`ok    ${rounds} random systems: AnTT and the JavaScript agree on every value`);
+console.log(`ok    ${rounds} random systems: AnTT and the JavaScript agree on every value, and AnTT reads the input as the page shows it`);
 
 // Systems at the size limit have to finish. A long chain is the deepest, and a dense one the busiest.
 const n = Sys.LIMITS.unknowns;

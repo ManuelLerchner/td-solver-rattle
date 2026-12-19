@@ -16,15 +16,37 @@ function tell(text, isMistake) {
   status.className = isMistake ? "mistake" : "";
 }
 
-// Numbers the lines beside the text box, and marks the one with the mistake.
+// Numbers the lines beside the text box, and marks those with a side effect and the one with the mistake.
 function number(mistake) {
-  lines.replaceChildren(...box.value.split("\n").map((_, i) => {
+  lines.replaceChildren(...box.value.split("\n").map((text, i) => {
     const line = document.createElement("span");
     line.textContent = `${i + 1}\n`;
+    if (/^[^#]*\+=/.test(text)) line.className = "side";
     if (i + 1 === mistake) line.className = "mistake";
     return line;
   }));
   lines.scrollTop = box.scrollTop;
+}
+
+// Shows a text in AnTT's notation, with its comments and side effects set apart.
+function code(id, text) {
+  element(id).replaceChildren(...text.split(/(--.*|sides = \(.*(?=\[\]))/).map((part, i) => {
+    if (i % 2 === 0) return part;
+    const name = document.createElement("span");
+    name.className = part.startsWith("--") ? "name" : "side";
+    name.textContent = part;
+    return name;
+  }));
+}
+
+// The solved equations that contribute to the unknown.
+function contributors(system, result, name) {
+  return system.unknowns.filter((u, i) => result.rows[i].solved && u.sides.some((s) => s.to === name)).map((u) => u.name);
+}
+
+function legend(system) {
+  if (system.domain === "interval") return "An interval is some (lower, upper), where none as the upper bound means ∞. The empty interval is none.";
+  return `A set says for each of ${system.elements.join(", ")} whether it is in the set, in this order.`;
 }
 
 function explain(error) {
@@ -46,14 +68,20 @@ function run() {
       name.scope = "row";
       name.textContent = r.name;
       tr.append(name, cell(r.solved || r.received ? TdSystem.show(system, r.value) : "–", "value"),
-        cell(r.name === system.goal ? "asked for" : r.solved ? "solved" : r.received ? "side effects only" : "not needed"));
+        cell(r.name === system.goal ? "asked for" : r.solved ? "solved" : r.received ? "side effects only" : "not needed"),
+        cell(contributors(system, result, r.name).join(", "), "side"));
       return tr;
     }));
+    code("input", TdSystem.input(system));
+    code("output", TdSystem.output(system, result));
+    element("legend").textContent = legend(system);
     number(0);
     const solved = result.rows.filter((r) => r.solved).length;
     tell(`Solved ${solved} of ${result.rows.length} unknowns. Checked again: ${result.checked === 1 ? "1 inequality holds" : `all ${result.checked} inequalities hold`}.`, false);
   } catch (error) {
     rows.replaceChildren();
+    for (const id of ["input", "output"]) code(id, "-- Nothing to show until the system is solved.");
+    element("legend").textContent = "";
     const mistake = error instanceof TdSystem.Mistake;
     number(mistake ? error.line : 0);
     tell(mistake ? `Line ${error.line}: ${error.message}` : explain(error), true);
@@ -64,9 +92,14 @@ box.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(ru
 box.addEventListener("scroll", () => { lines.scrollTop = box.scrollTop; });
 
 const menu = element("example");
-for (const { name } of EXAMPLES) menu.add(new Option(name));
+for (const [label, wanted] of [["With side effects", true], ["Without side effects", false]]) {
+  const group = document.createElement("optgroup");
+  group.label = label;
+  EXAMPLES.forEach(({ name, text }, i) => { if (text.includes("+=") === wanted) group.append(new Option(name, i)); });
+  menu.append(group);
+}
 function load() {
-  const example = EXAMPLES[menu.selectedIndex];
+  const example = EXAMPLES[menu.value];
   box.value = example.text;
   element("note").textContent = example.note;
   run();
