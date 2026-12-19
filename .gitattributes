@@ -1,0 +1,6 @@
+# GitHub knows neither language, so it highlights and counts them as their closest relatives.
+*.rt linguist-language=Rust
+*.antt linguist-language=Agda
+
+pixi.lock linguist-language=YAML linguist-generated
+site/solver.js linguist-generated
