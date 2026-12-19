@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  proofs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore AnTT
+        id: antt
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .toolchain
+          key: antt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchain/pins.sh', 'toolchain/antt.sh') }}
+      - name: Build AnTT
+        if: steps.antt.outputs.cache-hit != 'true'
+        run: bash toolchain/antt.sh
+      # Saved before the tests, so that a failing proof doesn't cost another build.
+      - name: Save AnTT
+        if: steps.antt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .toolchain
+          key: ${{ steps.antt.outputs.cache-primary-key }}
+      - name: Test
+        run: bash tests/run.sh
+
+  toolchain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint the scripts
+        run: shellcheck -x toolchain/*.sh tests/*.sh
+      - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
+        with:
+          pixi-version: v0.84.1
+          environments: rattle
+          locked: true
+      # The bootstrap itself takes hours and 32 GiB, so this only tests that its inputs arrive and that its Rust runs.
+      - name: Fetch what the Rattle bootstrap needs
+        run: |
+          pixi run --locked -e rattle fetch
+          pixi run --locked -e rattle bash -c 'cd .rattle/src/antt && cargo --version'
