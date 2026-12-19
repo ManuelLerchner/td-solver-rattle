@@ -7,6 +7,7 @@ const LIMITS = { unknowns: 60, elements: 8, number: 1000000, text: 10000 };
 const KEYWORDS = new Set(["domain", "solve", "interval", "may", "must", "empty", "all", "inf"]);
 const TOKEN = /[ \t\r]+|#[^\n]*|(\n)|(\d+)|([A-Za-z_][A-Za-z0-9_']*)|(\+=|[=|&+\-()[\]{},])/y;
 
+// Something wrong with the text, which the page shows at that line.
 class Mistake extends Error {
   constructor(message, line) { super(message); this.line = line; }
 }
@@ -28,7 +29,9 @@ function tokenize(text) {
   return out;
 }
 
-// { domain, elements, unknowns: [{ name, line, rhs, sides: [{ to, value }] }], goal }
+// Gives { domain, elements, unknowns: [{ name, line, rhs, sides: [{ to, value }] }], goal }. An expression is
+// { lit }, { var } or { op, left, right }, and null is the least value. An unknown without an equation is
+// allowed if something contributes to it.
 function parse(text) {
   const tokens = tokenize(text);
   let i = 0, depth = 0;
@@ -192,6 +195,8 @@ function domainOf(system) {
 // Its fuel. The solver terminates on every system that this file accepts, so this only has to be large.
 const FUEL = 1000000;
 
+// Hands the system to the extracted solver, and reads its answer. The rows are in the order of the unknowns. For each, `raw`
+// is the value as the extracted code has it, and `value` the same for people.
 function solve(system) {
   const D = domainOf(system), index = new Map(system.unknowns.map((u, i) => [u.name, i]));
   const list = (items) => items.reduceRight((rest, x) => S.cons(x, rest), S.nil);

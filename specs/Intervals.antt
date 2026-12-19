@@ -8,6 +8,7 @@ from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 from td.Side use Domain
 
+-- The order and the widening, case by case as in the code.
 abbrev pub upper_leq : Option ℕ → Option ℕ → Bool
 upper_leq a none = true
 upper_leq none (some b) = false
@@ -53,6 +54,7 @@ new Empty b = leq_refl b
 new (Range a b) Empty = refl
 new (Range a b) (Range c d) = grind_qf (upper_refl b)
 
+-- The laws make this a domain, as the trait in src/solver.rt requires.
 abbrev pub interval : Domain Interval
 interval = record { bot = Empty; leq = leq; widen = widen; leq_refl = leq_refl; leq_trans = trans; widen_old = old; widen_new = new }
 

@@ -247,6 +247,8 @@ class Parser:
 
 
 class Program:
+    """What `antt print` gave: the data types, their constructors and the body of each definition."""
+
     def __init__(self):
         self.types = {}  # data type -> (number of parameters, [(constructor, [is each argument recursive])])
         self.constructors = {}  # constructor -> (its type, its position, its number of arguments)
@@ -312,6 +314,13 @@ class Program:
 
 
 class Emitter:
+    """Writes the JavaScript of each definition that is wanted, starting from the exports.
+
+    A record becomes an object with the fields f0, f1 and so on, or the field's own name after an f. Data becomes
+    `{ t, a }`, the constructor's position and its arguments. A number stays a number, and a function takes one
+    argument at a time. Any argument or field may be a delayed `T`, which `F` computes.
+    """
+
     def __init__(self, program):
         self.p, self.wanted, self.done, self.out = program, [], set(), []
 
@@ -320,6 +329,7 @@ class Emitter:
         return "v_" + plain
 
     def want(self, name):
+        """The JavaScript name of a definition, which is then translated too."""
         if name not in self.done:
             self.done.add(name)
             self.wanted.append(name)
@@ -380,6 +390,7 @@ class Emitter:
         return function
 
     def constant(self, name, args):
+        """A definition or a constructor at its arguments. A constructor may have too few of them."""
         if name in self.p.erased:
             return "E"
         if name in self.p.constructors:
@@ -404,6 +415,7 @@ class Emitter:
         return self.call(self.elim_at(data, methods, self.lazy(rest[0])), rest[1:])
 
     def elim_at(self, data, methods, scrutinee):
+        """A match with one case for each constructor. For a recursive argument, a case also gets the match's result there."""
         cases = []
         for method, (_, recursive) in zip(methods, self.p.types[data][1]):
             code = self.strict(method)
@@ -422,6 +434,7 @@ class Emitter:
         return f"(() => {{ const go = (z) => {{ const s = F(z); return {choice}; }}; return go({scrutinee}); }})()"
 
     def lazy(self, term):
+        """JavaScript for an argument, which is computed only if something looks at it."""
         kind = term[0]
         if kind == "erased" or (kind == "global" and term[1] in self.p.erased):
             return "E"
@@ -465,6 +478,7 @@ const below = (go, x) => new T(() => { const v = F(x); return typeof v === "func
 
 
 def core(name):
+    """The core text of a checked definition, and of all that it needs."""
     run = subprocess.run([ROOT / ".toolchain/antt", "print", "--standalone", MODULE, name],
                          cwd=ROOT, capture_output=True, text=True, check=False)
     if run.returncode != 0:

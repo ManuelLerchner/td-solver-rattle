@@ -9,6 +9,7 @@ pub enum Interval {
     Range(u64, Option<u64>),
 }
 
+/// `|` joins two intervals, `&` intersects them, and `+` adds them.
 #[derive(Clone, Copy)]
 pub enum IntervalOp {
     Hull,
@@ -16,6 +17,7 @@ pub enum IntervalOp {
     Plus,
 }
 
+/// Compares two upper bounds.
 fn upper_leq(a: Option<u64>, b: Option<u64>) -> bool
     ensures { result ≡ specs.upper_leq a b }
 {
@@ -39,6 +41,7 @@ fn most(a: u64, b: u64) -> u64
 }
 
 impl Interval {
+    /// The smallest interval that contains both.
     fn hull(self, other: Interval) -> Interval
         ensures { result ≡ specs.hull self other }
     {
@@ -51,6 +54,7 @@ impl Interval {
         }
     }
 
+    /// What is in both.
     fn common(self, other: Interval) -> Interval
         ensures { result ≡ specs.common self other }
     {
@@ -98,6 +102,8 @@ impl Domain for Interval {
         }
     }
 
+    /// Keeps a bound that is stable, and gives up one that isn't: a lower bound falls to 0, and an upper one becomes
+    /// infinite. So an interval can change only a few times.
     fn widen(self, new: Interval) -> Interval {
         match (self, new) {
             (Interval::Empty, _) => new,
@@ -117,6 +123,7 @@ impl Domain for Interval {
     }
 }
 
+/// The set operations, one bit at a time.
 #[derive(Clone, Copy)]
 pub enum SetOp {
     Union,
@@ -147,6 +154,7 @@ impl Domain for May {
         May(0)
     }
 
+    /// A subset: more facts that may hold are less precise.
     fn leq(self, other: May) -> bool {
         self.0 & other.0 == self.0
     }
@@ -173,6 +181,7 @@ impl Domain for Must {
         Must(u64::MAX)
     }
 
+    /// A superset: fewer facts that surely hold are less precise.
     fn leq(self, other: Must) -> bool {
         other.0 & self.0 == other.0
     }

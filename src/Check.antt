@@ -10,12 +10,14 @@ from td.Domains use left, right
 from td.Side use Domain
 from td.System use Arrived, Correct, Equation, Expr, Holds, Reads, app, den, equation, lit, var
 
+-- The entry at a position, or `none` past the end.
 abbrev pub at : {A : Type 0} → List A → A → ℕ → A
 at [] none n = none
 at (x ∷ xs) none zero = x
 at (x ∷ xs) none (suc n) = at xs none n
 
 mod _ {D : Type 0} (L : Domain D) where
+  -- `e` reads solved unknowns only.
   abbrev pub only_solved : (ℕ → Bool) → Expr L → Bool
   only_solved s (lit d) = true
   only_solved s (var x) = s x
@@ -25,6 +27,7 @@ mod _ {D : Type 0} (L : Domain D) where
   abbrev pub fits : (ℕ → Bool) → (ℕ → D) → Expr L → D → Bool
   fits s σ e d = only_solved s e && L.leq (den L e σ) d
 
+  -- Every contribution has arrived.
   abbrev pub effects_fit : (ℕ → Bool) → (ℕ → D) → List (ℕ × Expr L) → Bool
   effects_fit s σ [] = true
   effects_fit s σ (c ∷ cs) = fits s σ (c.1) (σ (c.0)) && effects_fit s σ cs
@@ -37,10 +40,12 @@ mod _ {D : Type 0} (L : Domain D) where
   all_fit s σ u (q ∷ qs) (b ∷ bs) =
     (not b || (fits s σ (q.rhs) (σ u) && effects_fit s σ (q.sides))) && all_fit s σ (suc u) qs bs
 
+  -- The whole check. An unknown that isn't solved is skipped.
   abbrev pub accepts : List (Equation L) → ℕ → List Bool → List D → Bool
   accepts qs x solved values =
     at solved false x && all_fit (at solved false) (at values (L.bot)) zero qs solved
 
+  -- From here on: what each part of the check proves.
   reads_solved : (s : ℕ → Bool) (e : Expr L) → only_solved s e ≡ true
     → (v : ℕ) → Reads L e v → s v ≡ true
   reads_solved s (lit d) p v r = absurd r
@@ -77,6 +82,7 @@ mod _ {D : Type 0} (L : Domain D) where
     ( right (only_solved s (q.rhs)) _ f, reads_solved s (q.rhs) (left _ _ f)
     , arrived s σ (q.sides) (right (fits s σ (q.rhs) (σ u)) _ p) )
 
+  -- Goes through the two lists side by side, so position `n` of the rest is the unknown `after u n`.
   each_holds : (s : ℕ → Bool) (σ : ℕ → D) (u : ℕ) (qs : List (Equation L)) (bs : List Bool)
     → all_fit s σ u qs bs ≡ true → (n : ℕ) → at bs false n ≡ true
     → Holds L (equation L qs n) (after u n) σ s

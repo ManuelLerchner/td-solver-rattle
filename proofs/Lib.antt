@@ -6,4 +6,5 @@ pub mod Steps
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.solver.crate.proofs.Steps use accepted, at_index, round
 
+-- The tactic that tries every goal, with the lemmas that link the code to the model.
 pub ruleset default_tactic = (auto, at_index, round, accepted)
