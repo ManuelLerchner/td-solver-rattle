@@ -1,0 +1,31 @@
+-- What the playground runs: `toolchain/extract.py` turns these definitions into JavaScript.
+
+from std.Bool use Bool, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Nat use suc, zero, ℕ
+from std.Option use Option, map
+from td.Domains use Bounded, Interval, common, held, hull, interval, may, pair, plus
+from td.System use Equation, run
+
+-- The values of the first `count` unknowns, and whether each was solved.
+pub table : {D : Type 0} → (ℕ → Bool) × (ℕ → D) → ℕ → List (Bool × D) → List (Bool × D)
+table r zero rest = rest
+table r (suc n) rest = table r n ((r.0 n, r.1 n) ∷ rest)
+
+pub answers : {D : Type 0} (L : Bounded D) → List (Equation L) → (count fuel x : ℕ) → Option (List (Bool × D))
+answers L qs count fuel x = map (λ r. table r count []) (run L qs fuel x)
+
+-- The operations that an equation may use.
+pub intervals : Bounded Interval × (Interval → Interval → Interval) × (Interval → Interval → Interval)
+  × (Interval → Interval → Interval)
+intervals = (interval, hull, common, plus)
+
+-- A set is a tuple of facts, one for each possible element: a union, an intersection, a difference.
+pub facts : Bounded Bool × Bounded Bool × (Bool → Bool → Bool) × (Bool → Bool → Bool) × (Bool → Bool → Bool)
+facts = (may, held, λ a b. a || b, λ a b. a && b, λ a b. a && not b)
+
+pub both_domains : {A B : Type 0} → Bounded A → Bounded B → Bounded (A × B)
+both_domains P Q = pair P Q
+
+pub both_operations : {A B : Type 0} → (A → A → A) → (B → B → B) → A × B → A × B → A × B
+both_operations f g x y = (f (x.0) (y.0), g (x.1) (y.1))

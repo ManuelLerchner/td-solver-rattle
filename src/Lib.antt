@@ -6,3 +6,4 @@ pub mod Domains
 pub mod SideExample
 pub mod Machine
 pub mod System
+pub mod Playground

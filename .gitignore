@@ -1,3 +1,4 @@
 /.toolchain/
 /.rattle/
 /.pixi/
+__pycache__/
