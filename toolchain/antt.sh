@@ -25,7 +25,8 @@ git -C $source checkout --quiet --detach FETCH_HEAD
   cargo build --release --locked --package antt)
 
 rm -rf "${out:?}/lib" "$out/commit"
-cp -R $source/antt/lib $out/lib
+# Its files may be links into the source tree, which goes away.
+cp -RL $source/antt/lib $out/lib
 cp $source/antt/LICENSE $source/antt/NOTICE.md $out/
 cp $source/antt/target/release/antt $out/antt
 echo "$rattle" > $out/commit
